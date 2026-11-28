@@ -4,6 +4,9 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8"/>
+<style id="ta36-boot">html{background:#0D1010}body{display:none!important}</style>
+<script>/* 36.0: the page is shown once it is read to the end — before, the browser drew the half-read page again after each of its ~150
+   style blocks (half a second of a mid phone's start); the first picture is the finished screen */(function(){function show(){var b=document.getElementById('ta36-boot');if(b)b.remove();}document.addEventListener('DOMContentLoaded',show);setTimeout(show,8000);})();</script>
 <script id="ta360-csp">
 /* 202 (security audit 11.2026, SEC-011): the page may load scripts only from its own folder (the libraries are in vendor/, no CDN),
    talk only to the company server chosen on this phone (plus the update check and the notification service), and nothing else.
@@ -4120,7 +4123,7 @@ html.ta297-on body #view .ref-grid .ref-step>button,html.ta297-on body #view .re
 <!-- documents and sign-in on our own server (docs/OWN_SERVER_PHONES.md); Google's libraries only for notifications -->
 <script src="./ta-store.js?v=35.6.1"></script>
 <!-- казахский язык экранов: словарь и подмена надписей на лету (i18n-kk.js), переключатель в профиле и на входе -->
-<script src="./i18n-kk-dict.js?v=35.6.1"></script>
+<script>/* 36.0: the dictionary (1.5 MB) is read by a phone in Kazakh only — a phone in Russian starts faster and gets it when Kazakh is switched on (i18n-kk.js) */try{if(localStorage.getItem('ta.lang')==='kk')document.write('<script src="./i18n-kk-dict.js?v=35.6.1"><\/script>');}catch(_){}</script>
 <script src="./i18n-kk.js?v=35.6.1"></script>
 <script>
 /* =====================================================================
@@ -4302,6 +4305,12 @@ const today=()=>isoLocal(new Date());
 const ruDate=d=>d?d.split('-').reverse().join('.'):'';
 const addDays=(iso,n)=>{const d=new Date(iso+'T12:00:00');d.setDate(d.getDate()+n);return isoLocal(d)};
 const plural=(n,a,b,c)=>{const m=n%100,k=n%10;return m>=11&&m<=14?c:k===1?a:k>=2&&k<=4?b:c};
+/* 36.0: a text with values in the language of the screen. A text glued from a Russian template and values («2 клиента»,
+   «Последний обмен: 15:51») is not in the Kazakh dictionary as a whole and stayed Russian on a Kazakh phone: the template goes
+   through the dictionary first, then the values are put in. taN — a number with its word (Kazakh has no plural after a number). */
+function taKk(){ try{ return !!(window.TA_LANG&&TA_LANG.get()==='kk'); }catch(_){ return false; } }
+function taT(ru,...v){ const t=taKk()?TA_LANG.t(ru):ru; return String(t).replace(/\{(\d)\}/g,(m,i)=>v[+i]!=null?String(v[+i]):''); }
+function taN(n,a,b,c){ return n+' '+(taKk()?TA_LANG.t(a):plural(n,a,b,c)); }
 function toast(m){const t=$('#toast');t.classList.remove('undoable');t.innerHTML=esc(m);t.classList.add('on');
   clearTimeout(t._t);t._t=setTimeout(()=>{t.classList.remove('on','undoable')},2400)}
 /* Сообщение с кнопкой отмены: 10 секунд на то, чтобы передумать */
@@ -4523,20 +4532,20 @@ async function nextNo(){
   /* Order numbering must NEVER block order creation. The Firestore sequence is
      preferred, but a permissions/network problem falls back to a unique local
      suffix instead of throwing before the order object exists. */
-  if(typeof FBDB!=='undefined'&&FBDB&&typeof FBAUTH!=='undefined'&&FBAUTH&&FBAUTH.currentUser){
+  /* 36.0: without internet the number is made on the phone at once; with a weak signal the server gets 3.5 s, not the 20 s of a
+     request — a rep at a client's door does not wait for «Сохраняю…» */
+  if(navigator.onLine!==false&&typeof FBDB!=='undefined'&&FBDB&&typeof FBAUTH!=='undefined'&&FBAUTH&&FBAUTH.currentUser){
     try{
       const ref=FBDB.collection('sequences').doc(fbSafeId(k));
-      n=await FBDB.runTransaction(async tx=>{
+      n=await Promise.race([new Promise((_,no)=>setTimeout(()=>no(new Error('timeout')),3500)),FBDB.runTransaction(async tx=>{
         const s=await tx.get(ref), cur=s.exists?Number((s.data()||{}).n||0):0;
         const next=Math.max(cur,Number(DB.seq[k]||0))+1;
         tx.set(ref,{key:k,appId,date:st,n:next,updatedAt:Date.now()},{merge:true});
         return next;
-      });
+      })]);
       remoteOk=true;
     }catch(e){
-      DB.sync=DB.sync||{};
-      DB.sync.err='Нумерация Firebase недоступна: '+String(e&&e.message||e||'ошибка').slice(0,90);
-      DB.sync.code='SEQUENCE';
+      /* the number stays unique (the tail below); this is not a connection error for the rep — the order itself waits in the queue */
       console.warn('Sequence fallback:',e);
     }
   }
@@ -5081,12 +5090,11 @@ async function saveOrderInner(lines,client){
   if(!saved||!saved.id) throw new Error('Заказ не создан локально');
   /* Persist the order BEFORE clearing the draft or waiting on the network. */
   fbQueueOrderSave(saved);
-  persist();
   DB.drafts[ME.id]={items:{},prices:{},bonus:{}}; DB.formDrafts[ME.id]={};
-  persist();
+  (persist.now||persist)();   /* 36.0: written at once — the order is on the phone before anything else happens */
   let sent=false;
   /* 34.12.0: without internet Firestore never answers — do not keep the rep on «Сохраняю…»: the order is already on the phone and is sent later */
-  try{sent=await Promise.race([flush(),new Promise(r=>setTimeout(()=>r(false),navigator.onLine===false?400:10000))])}catch(e){sent=false;console.error('Firebase order write failed:',e)}
+  try{sent=await Promise.race([flush(),new Promise(r=>setTimeout(()=>r(false),navigator.onLine===false?400:4000))])}catch(e){sent=false;console.error('Firebase order write failed:',e)}
   recalcUsed();
   /* Open the exact shipment date so a future-dated order cannot look "missing". */
   OF.q='';OF.uid='';OF.status='';OF.preset='date';OF.date=saved.shipDate||today();DDUE='';
@@ -5156,7 +5164,8 @@ function vOrders(){
         <span id="ocount" style="font-size:11.5px;color:var(--mut)" class="mono"></span>
         <span id="osum" style="margin-left:auto;font-weight:600" class="mono"></span></div>
       <div id="olist"></div>`;
-    $('#of').addEventListener('input',e=>{ OF.q=e.target.value;
+    OLIMIT=40;
+    $('#of').addEventListener('input',e=>{ OF.q=e.target.value; OLIMIT=40;
       $('#ofc').style.display=OF.q?'block':'none'; paintOrders(); });
     $('#ofc').addEventListener('click',()=>{ OF.q=''; $('#of').value=''; $('#ofc').style.display='none'; paintOrders(); });
     $('#ofdate').addEventListener('change',e=>{ if(!e.target.value) return;
@@ -5234,9 +5243,15 @@ function paintOrders(){
   if($('#ocount')) $('#ocount').textContent=`${list.length} ${plural(list.length,'заявка','заявки','заявок')}`;
   if($('#osum')) $('#osum').textContent=money(sum)+' '+CFG.ВАЛЮТА;
   const box=$('#olist'); if(!box) return;
-  box.innerHTML=list.length?list.map(orderCard).join('')
-    :`<div class="empty"><b>Заявок нет</b>Измените фильтр или соберите заказ в каталоге</div>`;
+  /* 36.0: the first 40 cards at once, the rest by «Показать ещё» (and by itself when the list is scrolled to its end): a rep with
+     600 orders waited over two seconds for a screen whose first ten cards he sees */
+  const n=Math.min(list.length,Math.max(40,OLIMIT));
+  box.innerHTML=list.length?list.slice(0,n).map(orderCard).join('')
+      +(n<list.length?`<button type="button" class="btn ta36-more" id="oMore" data-left="${list.length-n}"><span>Показать ещё</span> <b>${Math.min(40,list.length-n)}</b></button>`:'')
+    :`<div class="empty"><b>Заявок нет</b>Измените фильтр или соберите заказ в каталоге<br><br><button type="button" class="btn pri" onclick="go('price')">Открыть каталог</button></div>`;
+  const more=$('#oMore'); if(more){ more.onclick=()=>{ OLIMIT=n+40; const y=window.scrollY; paintOrders(); window.scrollTo(0,y); }; try{ window.taMoreWhenSeen&&taMoreWhenSeen(more); }catch(_){} }
 }
+var OLIMIT=40;   /* 36.0: how many order cards are shown; back to 40 when the filter or the search changes */
 /* fix6: «14 дн · отгрузка 27.11 · деньги 11.12» — the whole line in the language of the screen (the Kazakh phone kept
    «желаемая отгрузка», «деньги», «дн» in Russian: parts glued in code are not in the dictionary) */
 function taKkOn(){ try{ return localStorage.getItem('ta.lang')==='kk'; }catch(_){ return false; } }
@@ -5535,17 +5550,17 @@ function vDebts(){
       <div class="h"><span class="ring" style="--v:${pct}%;--c:${ringCol}"><i>${pct}</i></span>
         <span class="cl" style="font-size:15px">${esc(r.client)}</span>
         <span class="sum" style="color:${r.debt>0?(over?'var(--red)':'var(--ink)'):'var(--ok)'}">${money(r.debt||r.total)}</span></div>
-      <div class="m">${r.debt>0?`${cnt} ${plural(cnt,'заявка','заявки','заявок')} с долгом · вернуть ${ruDate(r.due)}`
-        :`${r.orders.length} ${plural(r.orders.length,'заявка','заявки','заявок')} · всё оплачено`}
-        ${over?`<br><span class="tag t-red">просрочено ${money(r.over)}</span>`:''}
-        <br>Последняя отгрузка ${ruDate(r.last)} ›</div></button>`;
+      <div class="m">${r.debt>0?taT('{0} с долгом · вернуть {1}',taN(cnt,'заявка','заявки','заявок'),ruDate(r.due))
+        :taT('{0} · всё оплачено',taN(r.orders.length,'заявка','заявки','заявок'))}
+        ${over?`<br><span class="tag t-red">${taT('просрочено {0}',money(r.over))}</span>`:''}
+        <br>${taT('Последняя отгрузка {0}',ruDate(r.last))} ›</div></button>`;
   };
   $('#view').innerHTML=`
     <div class="kpis">
-      <div class="kpi"><u>Долг всего</u><b style="color:${sumOpen?'var(--red)':'var(--ok)'}">${money(sumOpen)}</b>
-        <i>${openRows.length} ${plural(openRows.length,'клиент','клиента','клиентов')}</i></div>
+      <div class="kpi"><u>Долг всего</u><b style="color:${sumOpen?'var(--ink)':'var(--ok)'}">${money(sumOpen)}</b>
+        <i>${taN(openRows.length,'клиент','клиента','клиентов')}</i></div>
       <div class="kpi"><u>Просрочено</u><b style="color:${sumOver?'var(--red)':'var(--ok)'}">${money(sumOver)}</b>
-        <i>${openRows.filter(r=>r.over>0).length} ${plural(openRows.filter(r=>r.over>0).length,'клиент','клиента','клиентов')}</i></div>
+        <i>${taN(openRows.filter(r=>r.over>0).length,'клиент','клиента','клиентов')}</i></div>
     </div>
     ${(()=>{const deep=myOrders().filter(o=>o.status!=='Отменён'&&o.status!=='Списан'&&MONEY.debt(o)>0
         &&MONEY.overdueDays(o,today())>30);
@@ -7706,7 +7721,7 @@ document.addEventListener('click',e=>{
   }
   const fl=e.target.closest('[data-f]');
   if(fl){ const [k,v]=fl.dataset.f.split(':');
-    DDUE='';
+    DDUE=''; OLIMIT=40;
     if(k==='preset'){ OF.preset=v; if(v!=='date') OF.date=''; }
     else if(k==='month'){ OF.preset=(OF.preset==='month'&&OF.month===v)?'all':'month'; OF.month=v; }
     else if(k==='reset'){ OF={q:OF.q,uid:'',status:'',preset:'all',date:'',month:''}; }
@@ -7798,7 +7813,7 @@ function ta22Products(){
   const words=norm(SEARCH).trim().split(/\s+/).filter(Boolean);let a=CATALOG.prods.filter(p=>{
     const s=stockOf(p.a),q=draft().items[p.a]||0;
     if(TA22.stock==='available'&&s<=0&&!q)return false;if(TA22.stock==='low'&&!(s>0&&s<=5))return false;if(TA22.stock==='out'&&s>0)return false;if(TA22.stock==='fav'&&!TA22.fav.has(String(p.a)))return false;
-    if(CAT!==null&&p.c!==CAT)return false;if(words.length){const h=norm(p.a+' '+p.n+' '+(CATALOG.cats[p.c]||''));if(!words.every(w=>h.includes(w)))return false}return true;
+    if(CAT!==null&&p.c!==CAT)return false;if(words.length){const h=norm(p.a+' '+p.n+' '+(CATALOG.cats[p.c]||'')+' '+(p.b||''));if(!words.every(w=>h.includes(w)))return false}return true;
   });
   if(TA22.sort==='name')a.sort((x,y)=>x.n.localeCompare(y.n,'ru'));else if(TA22.sort==='price')a.sort((x,y)=>viewPrice(x).now-viewPrice(y).now);else if(TA22.sort==='priceDesc')a.sort((x,y)=>viewPrice(y).now-viewPrice(x).now);else a.sort((x,y)=>stockOf(y.a)-stockOf(x.a)||x.n.localeCompare(y.n,'ru'));
   return a;
@@ -7820,7 +7835,7 @@ function vPrice22(){
 }
 
 function ta22ClientStats(){const m=new Map();myOrders().filter(o=>o.status!=='Отменён').forEach(o=>{const k=norm(o.client||'');if(!k)return;let x=m.get(k);if(!x){x={key:k,name:o.client,phone:o.phone||'',orders:0,sales:0,debt:0,last:'',latest:null};m.set(k,x)}x.orders++;x.sales+=MONEY.net(o);x.debt+=MONEY.debt(o);if((o.shipDate||'')>(x.last||'')){x.last=o.shipDate||'';x.latest=o;if(o.phone)x.phone=o.phone}});return [...m.values()].sort((a,b)=>b.sales-a.sales)}
-function vClients22(){const arr=ta22ClientStats(),debt=arr.reduce((s,x)=>s+x.debt,0),sales=arr.reduce((s,x)=>s+x.sales,0),active=arr.filter(x=>x.last&&x.last.slice(0,7)===today().slice(0,7)).length;$('#view').innerHTML=`<div class="ta22-pagehead"><div><h2>Клиенты</h2><p>История заказов, оборот и дебиторка в одном месте</p></div><div class="actions"><button id="clientExport22">Excel</button><button class="pri" id="clientNewOrder22">+ Новый заказ</button></div></div><div class="ta22-statrow"><div class="ta22-stat"><u>Клиентов</u><b>${arr.length}</b><i>в истории продаж</i></div><div class="ta22-stat"><u>Активны в месяце</u><b>${active}</b><i>есть отгрузки</i></div><div class="ta22-stat"><u>Оборот</u><b>${money(sales)}</b><i>₸ по заявкам в IsTek Агент</i></div><div class="ta22-stat"><u>Долг клиентов</u><b>${money(debt)}</b><i>₸ к получению</i></div></div><div class="ta22-catalogbar"><div class="ta22-search"><input id="clientQ22" placeholder="Поиск клиента или телефона"><button class="clear" hidden>×</button></div></div><div class="ta22-table"><div class="ta22-tr head"><div>Клиент</div><div>Заказов</div><div>Оборот</div><div>Долг</div><div></div></div><div id="clientRows22"></div></div>`;const paint=()=>{const q=norm($('#clientQ22').value),rows=arr.filter(x=>!q||norm(x.name+' '+x.phone).includes(q));$('#clientRows22').innerHTML=rows.map(x=>`<div class="ta22-tr"><div class="name"><b>${esc(x.name)}</b><span>${esc(x.phone||'нет телефона')} · последняя ${ruDate(x.last)||'—'}</span></div><div class="num">${x.orders}</div><div class="num">${money(x.sales)} ₸</div><div class="num ${x.debt?'debt':''}">${money(x.debt)} ₸</div><div><button data-client22="${esc(x.key)}">Открыть</button></div></div>`).join('')||'<div class="empty">Ничего не найдено</div>'};$('#clientQ22').oninput=paint;paint();$('#clientNewOrder22').onclick=()=>go('price');$('#clientExport22').onclick=async()=>{try{await saveXLSX('приложение — клиенты '+today()+'.xlsx',[{name:'Клиенты',rows:[['Клиент','Телефон','Заказов','Оборот','Долг','Последняя отгрузка'],...arr.map(x=>[x.name,x.phone,x.orders,x.sales,x.debt,ruDate(x.last)])]}]);toast('Excel сохранён')}catch(e){toast('Не удалось выгрузить Excel')}}}
+function vClients22(){const arr=ta22ClientStats(),debt=arr.reduce((s,x)=>s+x.debt,0),sales=arr.reduce((s,x)=>s+x.sales,0),active=arr.filter(x=>x.last&&x.last.slice(0,7)===today().slice(0,7)).length;$('#view').innerHTML=`<div class="ta22-pagehead"><div><h2>Клиенты</h2><p>История заказов, оборот и дебиторка в одном месте</p></div><div class="actions"><button id="clientExport22">Excel</button><button class="pri" id="clientNewOrder22">+ Новый заказ</button></div></div><div class="ta22-statrow"><div class="ta22-stat"><u>Клиентов</u><b>${arr.length}</b><i>в истории продаж</i></div><div class="ta22-stat"><u>Активны в месяце</u><b>${active}</b><i>есть отгрузки</i></div><div class="ta22-stat"><u>Оборот</u><b>${money(sales)}</b><i>₸ по заявкам в IsTek Агент</i></div><div class="ta22-stat"><u>Долг клиентов</u><b>${money(debt)}</b><i>₸ к получению</i></div></div><div class="ta22-catalogbar"><div class="ta22-search"><input id="clientQ22" placeholder="Название, телефон или БИН" inputmode="search" enterkeyhint="search" autocomplete="off"><button class="clear" hidden>×</button></div></div><div class="ta22-table"><div class="ta22-tr head"><div>Клиент</div><div>Заказов</div><div>Оборот</div><div>Долг</div><div></div></div><div id="clientRows22"></div></div>`;let lim=60;/* 36.0: 60 rows at once, the rest by «Показать ещё»; the search also finds the BIN and the code of the client */const hay=x=>norm(x.name+' '+x.phone+' '+(typeof window.taClientHay==='function'?window.taClientHay(x.name):'')),paint=()=>{const q=norm($('#clientQ22').value),all=arr.filter(x=>!q||hay(x).includes(q)||(/\d{3}/.test(q)&&String(x.phone||'').replace(/\D/g,'').includes(q.replace(/\D/g,'')))),rows=all.slice(0,lim);$('#clientRows22').innerHTML=rows.map(x=>`<div class="ta22-tr"><div class="name"><b>${esc(x.name)}</b><span>${esc(x.phone||'нет телефона')} · последняя ${ruDate(x.last)||'—'}</span></div><div class="num">${x.orders}</div><div class="num">${money(x.sales)} ₸</div><div class="num ${x.debt?'debt':''}">${money(x.debt)} ₸</div><div><button data-client22="${esc(x.key)}">Открыть</button></div></div>`).join('')+(all.length>rows.length?`<button type="button" class="btn ta36-more" id="clientMore22"><span>Показать ещё</span> <b>${Math.min(60,all.length-rows.length)}</b></button>`:'')||'<div class="empty"><b>Ничего не найдено</b><span>Проверьте название, телефон или БИН</span></div>';const mo=$('#clientMore22');if(mo){mo.onclick=()=>{lim+=60;paint()};try{window.taMoreWhenSeen&&taMoreWhenSeen(mo)}catch(_){}}};$('#clientQ22').oninput=()=>{lim=60;paint()};paint();$('#clientNewOrder22').onclick=()=>go('price');$('#clientExport22').onclick=async()=>{try{await saveXLSX('приложение — клиенты '+today()+'.xlsx',[{name:'Клиенты',rows:[['Клиент','Телефон','Заказов','Оборот','Долг','Последняя отгрузка'],...arr.map(x=>[x.name,x.phone,x.orders,x.sales,x.debt,ruDate(x.last)])]}]);toast('Excel сохранён')}catch(e){toast('Не удалось выгрузить Excel')}}}
 var ta22OpenClient; /* v29.2.0: мёртвая копия функции убрана, имя сохранено */
 
 function ta22Suppliers(){return Array.isArray(DB.settings.suppliers)?DB.settings.suppliers:[]}
@@ -7951,11 +7966,14 @@ function ta23ProductCard(p){
    catalog rendering after the toolbar was painted. */
 function ta23Products(){ const a=ta22Products(); return TA23_NEW_ONLY?a.filter(ta23IsNew):a; }
 
-function ta23PaintProducts(){const all=ta23Products(),box=$('#refProducts');if(!box)return;const n=Math.min(all.length,TA22.limit),shown=all.slice(0,n);box.className='ref-grid '+(TA22.layout==='list'?'list':'');box.innerHTML=shown.length?shown.map(ta23ProductCard).join(''):'<div class="empty"><b>Ничего не найдено</b><span>Измените поиск или фильтры</span></div>';const more=$('#refLoad');if(more){more.hidden=n>=all.length;more.textContent=`Показать еще · ${all.length-n}`}}
+/* 36.0: a phone shows the first 30 goods (not 90) — the screen opens about twice as fast; the rest by «Показать еще», which also
+   loads by itself at the end of the list */
+var TA36_PN=0;
+function ta23PaintProducts(){const all=ta23Products(),box=$('#refProducts');if(!box)return;const cap=(TA22.limit===90&&window.matchMedia&&matchMedia('(max-width:767px)').matches)?30:TA22.limit,n=Math.min(all.length,cap),shown=all.slice(0,n);TA36_PN=n;box.className='ref-grid '+(TA22.layout==='list'?'list':'');box.innerHTML=shown.length?shown.map(ta23ProductCard).join(''):'<div class="empty"><b>Ничего не найдено</b><span>Измените поиск или фильтры</span></div>';const more=$('#refLoad');if(more){more.hidden=n>=all.length;more.textContent=`Показать еще · ${all.length-n}`;if(!more.hidden)try{window.taMoreWhenSeen&&taMoreWhenSeen(more)}catch(_){}}}
 function ta23PaintCats(){const box=$('#refCats');if(!box)return;const counts=new Map();CATALOG.prods.forEach(p=>counts.set(p.c,(counts.get(p.c)||0)+1));const ranked=[...counts].filter(x=>x[1]>0).sort((a,b)=>b[1]-a[1]);const arr=TA22.catMore?ranked:ranked.slice(0,9);box.innerHTML=`<button class="ref-cat ${CAT===null?'on':''}" data-cat22="all">Все <b>${CATALOG.prods.length}</b></button>${arr.map(([c,n])=>`<button class="ref-cat ${CAT===c?'on':''}" data-cat22="${c}">${esc((CATALOG.cats[c]||'Категория').replace(/\s*[-–—].*$/,'').slice(0,22))} <b>${n}</b></button>`).join('')}${ranked.length>9?`<button class="ref-cat" data-catmore22>${TA22.catMore?'Свернуть':'Ещё'} <b>${Math.max(0,ranked.length-9)}</b></button>`:''}`}
 var ta23PaintKpis; /* v29.2.0: мёртвая копия функции убрана, имя сохранено */
 function ta23PaintCatalog(){ta23PaintKpis();ta23PaintCats();ta23PaintProducts()}
-function vPrice23(){recalcUsed();$('#view').innerHTML=`<section class="ref-catalog"><div class="ref-toolbar"><div class="ref-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3-3"/></svg><input id="refQ" placeholder="Поиск по наименованию, бренду, артикулу…" value="${esc(SEARCH)}"><kbd>Ctrl + K</kbd></div><button class="ref-tool filter" id="refFilter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 6h16M7 12h10M10 18h4"/></svg>Фильтры</button>${isAdmin()?`<button class="ref-tool ref-stock-upload" id="refStockUpload" title="Загрузить файл остатков"><span class="ref-stock-upload-ico"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6v5h-5"/><path d="M19 11a7.5 7.5 0 1 0 .2 3"/></svg></span><span>Остатки</span></button>`:''}<div class="ref-layout"><button data-layout22="grid" class="${TA22.layout==='grid'?'on':''}" title="Сетка"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg></button><button data-layout22="list" class="${TA22.layout==='list'?'on':''}" title="Список"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r=".8" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r=".8" fill="currentColor" stroke="none"/><circle cx="4" cy="18" r=".8" fill="currentColor" stroke="none"/></svg></button></div><select class="ref-sort" id="refSort"><option value="popular">По популярности</option><option value="stock">По наличию</option><option value="name">По названию</option><option value="price">Цена ↑</option><option value="priceDesc">Цена ↓</option></select></div><div class="ref-kpi-row" id="refKpis"></div><div class="ref-cats" id="refCats"></div><div id="refProducts" class="ref-grid"></div><button id="refLoad" class="ref-load" hidden>Показать еще</button></section>`;const q=$('#refQ');q.oninput=e=>{SEARCH=e.target.value;TA22.limit=90;clearTimeout(vPrice23._t);vPrice23._t=setTimeout(ta23PaintProducts,70)};$('#refFilter').onclick=ta22FilterSheet;$('#refStockUpload')?.addEventListener('click',pickStock);$('#refSort').value=TA22.sort;$('#refSort').onchange=e=>{TA22.sort=e.target.value;localStorage.setItem('ta23.sort',TA22.sort);ta23PaintProducts()};$('#refLoad').onclick=()=>{TA22.limit+=90;ta23PaintProducts()};ta23PaintCatalog()}
+function vPrice23(){recalcUsed();$('#view').innerHTML=`<section class="ref-catalog"><div class="ref-toolbar"><div class="ref-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3-3"/></svg><input id="refQ" placeholder="Название, артикул или штрихкод" inputmode="search" enterkeyhint="search" autocomplete="off" value="${esc(SEARCH)}"><kbd>Ctrl + K</kbd></div><button class="ref-tool filter" id="refFilter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 6h16M7 12h10M10 18h4"/></svg>Фильтры</button>${isAdmin()?`<button class="ref-tool ref-stock-upload" id="refStockUpload" title="Загрузить файл остатков"><span class="ref-stock-upload-ico"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6v5h-5"/><path d="M19 11a7.5 7.5 0 1 0 .2 3"/></svg></span><span>Остатки</span></button>`:''}<div class="ref-layout"><button data-layout22="grid" class="${TA22.layout==='grid'?'on':''}" title="Сетка"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg></button><button data-layout22="list" class="${TA22.layout==='list'?'on':''}" title="Список"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r=".8" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r=".8" fill="currentColor" stroke="none"/><circle cx="4" cy="18" r=".8" fill="currentColor" stroke="none"/></svg></button></div><select class="ref-sort" id="refSort"><option value="popular">По популярности</option><option value="stock">По наличию</option><option value="name">По названию</option><option value="price">Цена ↑</option><option value="priceDesc">Цена ↓</option></select></div><div class="ref-kpi-row" id="refKpis"></div><div class="ref-cats" id="refCats"></div><div id="refProducts" class="ref-grid"></div><button id="refLoad" class="ref-load" hidden>Показать еще</button></section>`;const q=$('#refQ');q.oninput=e=>{SEARCH=e.target.value;TA22.limit=90;clearTimeout(vPrice23._t);vPrice23._t=setTimeout(ta23PaintProducts,70)};$('#refFilter').onclick=ta22FilterSheet;$('#refStockUpload')?.addEventListener('click',pickStock);$('#refSort').value=TA22.sort;$('#refSort').onchange=e=>{TA22.sort=e.target.value;localStorage.setItem('ta23.sort',TA22.sort);ta23PaintProducts()};$('#refLoad').onclick=()=>{TA22.limit=(TA36_PN||TA22.limit)+90;ta23PaintProducts()};ta23PaintCatalog()}
 function ta23MoreCart(){sheet('Ещё',`<div class="action-sheet-grid"><button data-cartmore22="bonus"><span>◆</span><b>Бонусный товар</b><i>Выбрать бесплатную позицию со склада</i></button><button data-cartmore22="scan"><span>▣</span><b>Сканер штрихкода</b><i>Добавить товар камерой</i></button><button data-cartmore22="import"><span>⇩</span><b>Импорт из Excel</b><i>Артикул + количество</i></button><button data-cartmore22="discount"><span>%</span><b>Применить скидку</b><i>На текущий заказ</i></button><button class="danger" data-cartmore22="clear"><span>×</span><b>Очистить заказ</b><i>Удалить все позиции</i></button><button data-cartmore22="park"><span>◷</span><b>Сохранить черновик</b><i>Продолжить позднее</i></button></div>`)}
 function ta23OpenBonusPicker(){
   const v=$('#view');
@@ -8494,7 +8512,18 @@ function fbCacheObject(){
   /* Strip large base64 photos BEFORE JSON serialization; this keeps iPhone saves fast and below localStorage quota. */
   const c=fbClean(Object.assign({},DB||{},{photos:{},presence:{}}))||{};c.photosAt=Number(DB.photosAt)||0;return c;
 }
-persist=function(){try{localStorage.setItem(KEY,JSON.stringify(fbCacheObject()))}catch(_){}};
+/* 36.0: the saved copy is written once per burst of changes (≤ 150 ms later), in one pass. Before, every call (about 20 during a
+   sign-in: status, profile, orders, stock …) copied the whole base twice and wrote it — over a second of a mid phone with 600
+   orders. Leaving the app (pagehide / hidden) writes at once; persist.now() — at once, for a place that must not wait. */
+let PERSIST_T=0;
+function persistNow(){
+  clearTimeout(PERSIST_T); PERSIST_T=0;
+  try{localStorage.setItem(KEY,JSON.stringify(Object.assign({},DB||{},{photos:{},presence:{},photosAt:Number(DB&&DB.photosAt)||0})))}catch(_){}
+}
+persist=function(){ if(!PERSIST_T)PERSIST_T=setTimeout(persistNow,150); };
+persist.now=persistNow;
+window.addEventListener('pagehide',()=>{ if(PERSIST_T)persistNow(); });
+document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='hidden'&&PERSIST_T)persistNow(); });
 autoBackup=function(){
   if(Date.now()-(DB.bakAt||0)<36e5)return; DB.bakAt=Date.now();
   try{for(let i=NBAK-1;i>0;i--){const x=localStorage.getItem(BAK(i-1));if(x)localStorage.setItem(BAK(i),x)}localStorage.setItem(BAK(0),JSON.stringify({at:Date.now(),data:fbCacheObject()}))}catch(_){try{localStorage.removeItem(BAK(NBAK-1))}catch(__){}}
@@ -8583,9 +8612,19 @@ enqueue=function(type,payload){
     if(!FB_READY||!FBAUTH||!FBAUTH.currentUser)return Promise.resolve(false);
     return flush().catch(e=>{fbSetStatus(false,e.message);return false});
   }
+  /* 36.0: a payment / return made before the sign-in came back is queued too (it was dropped here) */
+  if((String(type).startsWith('payment.')||String(type).startsWith('return.'))&&payload){
+    const qid=String(payload.id||(payload.order&&payload.order.id)||''), qo=(DB.orders||[]).find(x=>String(x.id)===qid);
+    if(qo&&(!FB_READY||!FBAUTH||!FBAUTH.currentUser)){ fbQueueOrderSave(qo); return Promise.resolve(false); }
+  }
   if(!FB_READY||!FBAUTH||!FBAUTH.currentUser)return Promise.resolve(false);
   return Promise.resolve().then(async()=>{
-    if(type.startsWith('payment.')||type.startsWith('return.'))await fbPushOrder(payload.id||(payload.order&&payload.order.id));
+    if(type.startsWith('payment.')||type.startsWith('return.')){
+      /* 36.0: through the queue (kept until the server confirms it) — a payment made without internet is not lost */
+      const pid=String(payload.id||(payload.order&&payload.order.id)||''), po=(DB.orders||[]).find(x=>String(x.id)===pid);
+      if(po){ fbQueueOrderSave(po); await flush(); }
+      else await fbPushOrder(pid);
+    }
     else if(type==='order.delete'){if(!isAdmin())throw new Error('Удалять заявки может только администратор');await FBDB.collection('orders').doc(fbSafeId(payload.id)).delete();if(payload.uid)await fbPushUsage(payload.uid);else await fbPushAllUsage()}
     else if(type==='stock.set'){if(!isAdmin())throw new Error('Остатки меняет администратор');await FBDB.collection('state').doc('stock').set({value:fbClean(DB.stock),updatedAt:Date.now()});await fbPushAllUsage()}
     else if(type==='settings.set'){if(!isAdmin())throw new Error('Настройки меняет администратор');await FBDB.collection('state').doc('settings').set({value:fbClean(DB.settings),updatedAt:Date.now()})}
@@ -8635,7 +8674,7 @@ syncState=function(){
   /* 34.12.0: plain Russian, no technical error text */
   if(navigator.onLine===false)return{k:'err',txt:'нет интернета',full:'Нет интернета. Заказы и изменения сохраняются на телефоне и уйдут сами, когда появится связь.'};
   if(DB.sync&&DB.sync.err)return{k:'err',txt:'нет связи',full:'Связь с базой прервалась. Всё, что вы сделали, сохранено на телефоне — отправим сами, когда связь вернётся.'};
-  return{k:'ok',txt:'на связи',full:'Данные обновляются сами. Последний обмен: '+(DB.sync.at?new Date(DB.sync.at).toLocaleTimeString('ru-RU'):'только что')};
+  return{k:'ok',txt:'на связи',full:DB.sync.at?taT('Данные обновляются сами. Последний обмен: {0}',new Date(DB.sync.at).toLocaleTimeString('ru-RU')):'Данные обновляются сами. Последний обмен: только что'};
 };
 
 
@@ -9157,7 +9196,8 @@ fbInit().then(()=>{
 
 /* No service-worker cache loop. Version detection is network-only and never auto-reloads the app. */
 startAppUpdateWatcher();
-setTimeout(()=>{try{loadPDF().catch(()=>{})}catch(_){}},6000);
+/* 36.0: the PDF library (0.4 MB) is read when the phone is idle, not 6 s after the start in the middle of the first order (an opened order still loads it at once) */
+setTimeout(()=>{try{(window.requestIdleCallback||(f=>setTimeout(f,0)))(()=>{try{loadPDF().catch(()=>{})}catch(_){}},{timeout:30000})}catch(_){}},20000);
 window.addEventListener('online',()=>{
   if(ME&&FBAUTH?.currentUser)fbSetStatus(true);
   setTimeout(()=>autoCheckAppUpdate('online'),700);
@@ -13166,8 +13206,11 @@ function ta29EditAddr(name,key){
   function chosen(){
     try{ return localStorage.getItem(KEY)==='1'; }catch(_){ return false; }
   }
+  /* 36.0: the width by a media query — window.innerWidth made the browser lay out the whole screen again after every repaint
+     (on a list of 600 orders that was about a second on a mid phone) */
+  var PHONE_MQ=window.matchMedia?window.matchMedia('(max-width:767px)'):null;
   function phone(){
-    return (window.innerWidth||document.documentElement.clientWidth||0)<=767;
+    return PHONE_MQ?PHONE_MQ.matches:(window.innerWidth||document.documentElement.clientWidth||0)<=767;
   }
 
   /* v30.0.0: плитки стали видом по умолчанию на телефоне.
@@ -14628,13 +14671,13 @@ html body .empty:not([data-ta304-empty]){--ta304-rgb:168 206 90;--ta304-ei:url("
       var pct=r.amount?Math.round(Math.min(1,r.paid/r.amount)*100):0, isOver=r.over>0;
       return '<button class="item '+(isOver?'debt':'due')+'" data-dc="'+esc(r.client)+'"><div class="h"><span class="ring" style="--v:'+pct+'%;--c:'+(isOver?'var(--red)':'var(--acc)')+'"><i>'+pct+'</i></span>'
         +'<span class="cl" style="font-size:15px">'+esc(r.client)+'</span><span class="sum" style="color:'+(isOver?'var(--red)':'var(--ink)')+'">'+money(r.debt)+'</span></div>'
-        +'<div class="m">'+r.docs.length+' '+plural(r.docs.length,'документ','документа','документов')+' с долгом'+(r.due?' · вернуть '+ruDate(r.due):'')
-        +(isOver?'<br><span class="tag t-red">просрочено '+money(r.over)+' · '+r.days+' дн</span>':'')+' ›</div></button>';
+        +'<div class="m">'+(r.due?taT('{0} с долгом · вернуть {1}',taN(r.docs.length,'документ','документа','документов'),ruDate(r.due)):taT('{0} с долгом',taN(r.docs.length,'документ','документа','документов')))
+        +(isOver?'<br><span class="tag t-red">'+taT('просрочено {0} · {1} дн',money(r.over),r.days)+'</span>':'')+' ›</div></button>';
     };
     $('#view').innerHTML=tdBadgeHtml()
-      +'<div class="kpis"><div class="kpi"><u>Долг всего</u><b style="color:'+(sum?'var(--red)':'var(--ok)')+'">'+money(sum)+'</b><i>'+rows.length+' '+plural(rows.length,'клиент','клиента','клиентов')+'</i></div>'
-      +'<div class="kpi"><u>Просрочено</u><b style="color:'+(over?'var(--red)':'var(--ok)')+'">'+money(over)+'</b><i>'+rows.filter(function(r){return r.over>0}).length+' '+plural(rows.filter(function(r){return r.over>0}).length,'клиент','клиента','клиентов')+'</i></div></div>'
-      +'<div class="ta25-aging"><div class="ta25-age"><span>Ещё в срок</span><b>'+money(b.fresh.s)+' ₸</b><em>'+b.fresh.n+' док.</em></div><div class="ta25-age warn"><span>1–7 дней</span><b>'+money(b.w1.s)+' ₸</b><em>'+b.w1.n+' док.</em></div><div class="ta25-age warn"><span>8–30 дней</span><b>'+money(b.m1.s)+' ₸</b><em>'+b.m1.n+' док.</em></div><div class="ta25-age red"><span>30+ дней</span><b>'+money(b.old.s)+' ₸</b><em>'+b.old.n+' док.</em></div></div>'
+      +'<div class="kpis"><div class="kpi"><u>Долг всего</u><b style="color:'+(sum?'var(--ink)':'var(--ok)')+'">'+money(sum)+'</b><i>'+taN(rows.length,'клиент','клиента','клиентов')+'</i></div>'
+      +'<div class="kpi"><u>Просрочено</u><b style="color:'+(over?'var(--red)':'var(--ok)')+'">'+money(over)+'</b><i>'+taN(rows.filter(function(r){return r.over>0}).length,'клиент','клиента','клиентов')+'</i></div></div>'
+      +'<div class="ta25-aging"><div class="ta25-age"><span>Ещё в срок</span><b>'+money(b.fresh.s)+' ₸</b><em>'+taT('{0} док.',b.fresh.n)+'</em></div><div class="ta25-age warn"><span>1–7 дней</span><b>'+money(b.w1.s)+' ₸</b><em>'+taT('{0} док.',b.w1.n)+'</em></div><div class="ta25-age warn"><span>8–30 дней</span><b>'+money(b.m1.s)+' ₸</b><em>'+taT('{0} док.',b.m1.n)+'</em></div><div class="ta25-age red"><span>30+ дней</span><b>'+money(b.old.s)+' ₸</b><em>'+taT('{0} док.',b.old.n)+'</em></div></div>'
       +(pays.length?'<div class="sec">Оплаты · '+pays.length+'</div><div class="card pad">'+pays.map(function(p){return '<div class="sums"><span>'+esc(p.no||'')+(p.d?' · '+ruDate(p.d):'')+' '+tdPayState(p)+(p.why?'<br><span style="color:var(--mut)">'+esc(p.why)+'</span>':'')+'</span><b>'+money(p.s)+'</b></div>'}).join('')+'</div>':'')
       +'<div class="sec">Должны · '+rows.length+'</div>'+(rows.length?rows.map(card).join(''):'<div class="empty">Долгов нет</div>')
       +'<div class="btns"><button class="btn" id="expDebt">Выгрузить дебиторку в Excel</button></div>';
@@ -14973,14 +15016,14 @@ html.trp-rep #top .who #ta22Bell i[hidden]{display:none!important}
      Display mapping only: the states come from tdRep.orders[].st exactly as before. k = stage 1..5 of the path. */
   function chipOf(e){
     switch(e.st){
-      case 'queued': return {t:'Ждёт отправки',c:'t-warn',k:0,st:'queued'};
+      case 'queued': return {t:'Ждёт связи',c:'t-warn',k:0,st:'queued'};   /* 36.0: the same words as the list «Отправка» */
       case 'accepted': return {t:'Принят',c:'t-acc',k:2,st:'accepted'};
       case 'assembling': return {t:'Собирается',c:'t-acc',k:3,st:'assembling'};
       case 'assembled': return {t:'Собран',c:'t-acc',k:4,st:'assembled'};
       case 'shipped': if(e.paid)return {t:'Оплачен',c:'t-ok',k:5,st:'paid'}; if(num(e.debt)>0)return {t:'Отгружен · долг '+money(e.debt)+' ₸',c:'t-warn',k:5,st:'debt'}; return {t:'Отгружен',c:'t-ok',k:5,st:'shipped'};
       case 'cancelled': return {t:'Отменён',c:'t-red',k:-1,st:'cancelled'};
       case 'cancelSent': return {t:'Отмена отправлена оператору',c:'t-warn',k:-1,st:'cancelSent'};
-      case 'failed': return {t:'Не отправлена',c:'t-red',k:-1,st:'failed'};
+      case 'failed': return {t:'Не отправлена',c:'t-warn',k:-1,st:'failed'};   /* 36.0: orange — «внимание» (red is for overdue only) */
       default: return {t:'Ждёт',c:'t-warn',k:1,st:'new'};
     }
   }
@@ -15013,7 +15056,7 @@ html.trp-rep #top .who #ta22Bell i[hidden]{display:none!important}
     }else{
       if(rank==null)rank=0;
       var debt=num(e.debt);
-      rows.push({t:e.st==='queued'?'Ждёт отправки':'Отправлен',s:dt(o.createdAt||o.updatedAt||Date.now()),cls:e.st==='queued'?'warn':'',ico:e.st!=='queued'?'✓':'•'});
+      rows.push({t:e.st==='queued'?'Ждёт связи':'Отправлен',s:dt(o.createdAt||o.updatedAt||Date.now()),cls:e.st==='queued'?'warn':'',ico:e.st!=='queued'?'✓':'•'});
       /* 35.5.0: the time of a passed status stays — the phone remembers when it saw each status */
       var seen=lsGet('trp.tl',{})||{}, mk=String(o.id), m=seen[mk]||{};
       if(e.at&&rank>0&&!m[rank]){ m[rank]=e.at; seen[mk]=m; var ks=Object.keys(seen); if(ks.length>300)delete seen[ks[0]]; lsSet('trp.tl',seen); }
@@ -15059,8 +15102,8 @@ html.trp-rep #top .who #ta22Bell i[hidden]{display:none!important}
   function reqState(x){
     var q=x.td;
     if(q){ if(q.st==='approved')return {t:'одобрен',c:'t-ok',st:'approved',why:''}; if(q.st==='rejected')return {t:'отклонён',c:'t-red',st:'rejected',why:q.why||''}; return {t:'ждёт оператора',c:'t-warn',st:'new',why:''}; }
-    if(x.failed&&!x.sent)return {t:'не отправлена',c:'t-red',st:'failed',why:'База не приняла заявку: '+(x.err||'нет доступа')};
-    return x.sent?{t:'ждёт оператора',c:'t-warn',st:'new',why:''}:{t:'ждёт отправки',c:'t-warn',st:'queued',why:''};
+    if(x.failed&&!x.sent)return {t:'не отправлена',c:'t-warn',st:'failed',why:'База не приняла заявку: '+(x.err||'нет доступа')};
+    return x.sent?{t:'ждёт оператора',c:'t-warn',st:'new',why:''}:{t:'ждёт связи',c:'t-warn',st:'queued',why:''};   /* 36.0: words of «Отправка», orange */
   }
   function reqName(x){ return String((x.client&&x.client.name)||(x.td&&(x.td.customer||x.td.title))||''); }
   function pendingClient(name){ var k=norm(String(name||'').trim()); if(!k)return null;
@@ -15921,6 +15964,7 @@ html.trp-rep #top .who #ta22Bell i[hidden]{display:none!important}
   render=function(){ mark(); var r=renderBase.apply(this,arguments); try{ paintBell(); }catch(_){} return r; };
   try{ window.render=render; }catch(_){}
   window.addEventListener('online',function(){ setTimeout(retryRequests,800); });
+  window.addEventListener('ta:flush',function(){ retryRequests(); });   /* 36.0: «Отправить сейчас», pull to refresh, the timer of the queue */
 
   window.taRepPolicy={version:VER,isRep:rep,canChange:canChange,effState:effState,chipOf:chipOf,retView:retView,repClients:repClients,allowedClient:allowedClient,
     pendingClient:pendingClient,myClientRequests:myClientRequests,openClientRequest:openClientRequest,termsFor:termsFor,
@@ -17720,10 +17764,149 @@ html.ta33-readonly #save,html.ta33-readonly #pOk,html.ta33-readonly #newClientSa
   }catch(_){}
 })(typeof window!=='undefined'?window:globalThis);
 /* ==== /229 payslip ==== */
+/* ==== 256 dela ==== «Мои дела» на главном экране торгового и водителя: что сделать сегодня — долги своих клиентов и задачи на сегодня
+   (торговый); точки маршрута без отметки и деньги, которые пора сдать в кассу (водитель). Сервер: api/mgr/v1/dela (только свои дела,
+   те же правила, что у программы на компьютере). Кнопка дела открывает свой экран: долги, задачи, маршрут, «Сдать кассу».
+   Нет связи или старый сервер — блока нет. Цвет: красный — срок прошёл, оранжевый — срок скоро, без цвета — ждёт действия. */
+(function(root){
+  'use strict';
+  var D=document, CACHE=null, AT=0, BUSY=null;
+  function esc(x){ return String(x==null?'':x).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+  function money(v){ var n=Math.round(Number(v)||0); return n.toLocaleString('ru-RU')+' ₸'; }
+  function me(){ try{ return (typeof ME!=='undefined'&&ME)||null; }catch(_){ return null; } }
+  function role(){ var m=me(); return m?String(m.role||'manager').toLowerCase():''; }
+  function admin(){ try{ return typeof isAdmin==='function'&&isAdmin(); }catch(_){ return false; } }
+  function wh(){ try{ return !!(root.taIsWarehouse&&root.taIsWarehouse()); }catch(_){ return false; } }
+  function mine(){ var r=role(); return !!me()&&!admin()&&!wh()&&(r==='manager'||r===''||r==='driver'); }
+  function call(){
+    var st=root.TA_STORE, s=st&&st.session&&st.session();
+    if(!s||!s.token)return Promise.resolve(null);
+    return fetch(st.server()+'/api/mgr/v1/dela',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-TA-Session':s.token},body:'{}'})
+      .then(function(r){ return r.ok?r.json():null; }).catch(function(){ return null; });
+  }
+  function load(force){
+    if(!force&&CACHE&&Date.now()-AT<60000)return Promise.resolve(CACHE);
+    if(BUSY)return BUSY;
+    BUSY=call().then(function(j){ BUSY=null; if(j&&Array.isArray(j.items)){ CACHE=j; AT=Date.now(); } return CACHE; },function(){ BUSY=null; return CACHE; });
+    return BUSY;
+  }
+  function day(s){ var p=String(s||'').split('-'); return p.length===3?p[2]+'.'+p[1]:''; }
+  function due(it,today){
+    if(!it.due)return '';
+    var a=Date.parse(it.due+'T00:00:00'), b=Date.parse((today||'')+'T00:00:00'), n=Math.round((a-b)/86400000);
+    if(!isFinite(n))return '';
+    if(n<0)return 'Просрочено с '+day(it.due)+' — '+(-n)+' дн.';
+    if(n===0)return 'Срок: '+day(it.due)+' — сегодня';
+    if(n===1)return 'Срок: '+day(it.due)+' — завтра';
+    return 'Срок: '+day(it.due)+' — через '+n+' дн.';
+  }
+  function count(it){
+    var f={'rep-debts':'Клиентов: ','rep-tasks':'Задач: ','drv-stops':'Точек: ','drv-handover':'Точек с оплатой: '}[it.code];
+    return f&&it.count>0?f+it.count:'';
+  }
+  function html(j){
+    var items=(j&&j.items)||[];
+    var h='<section class="ta253-section ta256-dela" id="ta256Dela"><div class="ta253-section-head"><h3>Мои дела</h3>'
+      +(items.length?'<span>'+(j.late?'<b class="late">Просрочено: '+j.late+'</b> · ':'')+'Всего: '+items.length+'</span>':'')+'</div>';
+    if(!items.length)return h+'<div class="ta256-empty">Дел на сегодня нет — всё сделано.</div></section>';
+    h+=items.map(function(it,i){
+      var meta=[due(it,j.today),count(it),it.amount?money(it.amount):''].filter(Boolean).join(' · ');
+      var names=(it.docs||[]).map(function(d){ return d.name; }).filter(Boolean).slice(0,3).join(', ');
+      return '<div class="ta256-item '+esc(it.tone)+'"><i></i><div class="tx"><b>'+esc(it.title)+'</b><span>'+esc(it.why)+'</span>'
+        +(meta?'<em>'+esc(meta)+'</em>':'')+(names?'<small>'+esc(names)+'</small>':'')+'</div>'
+        +'<button type="button" data-ta256="'+i+'">'+esc(it.action)+'</button></div>';
+    }).join('');
+    return h+'</section>';
+  }
+  function act(it){
+    try{
+      if(it.target==='debts'&&typeof go==='function'){ go('debts'); return; }
+      if(it.target==='tasks'&&root.taPeople&&root.taPeople.openTasks){ root.taPeople.openTasks(); return; }
+      var drv=D.getElementById('v20gDrv');
+      if(it.target==='handover'&&drv){ var b=drv.querySelector('[data-g="handover"]'); if(b){ b.click(); return; } }
+      if(it.target==='route'&&drv){ var s=drv.querySelector('.v20g-stop:not(.done):not(.off)'); if(s){ s.scrollIntoView({behavior:'smooth',block:'center'}); return; } }
+    }catch(e){ console.warn('ta256 act',e); }
+  }
+  function wire(box,j){
+    box.querySelectorAll('[data-ta256]').forEach(function(b){ b.onclick=function(ev){ ev.stopPropagation(); var it=(j.items||[])[+b.dataset.ta256]; if(it)act(it); }; });
+  }
+  function put(host,after,j){
+    if(!host||!j)return;
+    var old=host.querySelector('#ta256Dela'); if(old)old.remove();
+    var t=D.createElement('div'); t.innerHTML=html(j); var box=t.firstChild;
+    if(after&&after.parentNode)after.parentNode.insertBefore(box,after.nextSibling); else host.insertBefore(box,host.firstChild);
+    wire(box,j);
+  }
+  /* the rep: on «Главная», after the figures of the day */
+  function home(){
+    if(!mine()||role()==='driver')return;
+    load(false).then(function(j){
+      var v=D.getElementById('view'); if(!v||typeof VIEW==='undefined'||VIEW!=='home'||!j)return;
+      var h=v.querySelector('.ta253-home')||v, after=v.querySelector('.cli33-home')||v.querySelector('.ta253-kpis');
+      put(after&&after.parentNode?after.parentNode:h,after,j);
+    });
+  }
+  try{
+    var base=root.vHome252;
+    if(typeof base==='function'&&!base.__ta256){
+      var w=function(){ var r=base.apply(this,arguments); try{ home(); }catch(e){ console.warn('ta256 home',e); } return r; };
+      w.__ta256=true; root.vHome252=w;
+    }
+  }catch(_){}
+  /* the driver: the screen «Мой маршрут» repaints itself — the block goes back under its title each time */
+  var drvSeen=null, drvObs=null;
+  function driver(){
+    var el=D.getElementById('v20gDrv');
+    if(!el||role()!=='driver'){ return; }
+    if(el!==drvSeen){
+      drvSeen=el; if(drvObs)drvObs.disconnect();
+      drvObs=new MutationObserver(function(){ if(!el.querySelector('#ta256Dela')&&CACHE)place(el,CACHE); });
+      drvObs.observe(el,{childList:true});
+    }
+    load(false).then(function(j){ if(j)place(el,j); });
+  }
+  function place(el,j){
+    var wrap=el.querySelector('.v20g-wrap'), top=wrap&&wrap.querySelector('.v20g-top');
+    if(!wrap)return;
+    if(drvObs)drvObs.disconnect();
+    put(wrap,top,j);
+    if(drvObs)drvObs.observe(el,{childList:true});
+  }
+  setInterval(function(){ try{ driver(); }catch(_){} },5000);
+  D.addEventListener('visibilitychange',function(){ if(!D.hidden&&mine())load(true).then(function(){ try{ if(typeof VIEW!=='undefined'&&VIEW==='home')home(); driver(); }catch(_){} }); });
+  root.TA_DELA={load:load};
+})(typeof window!=='undefined'?window:globalThis);
+/* ==== /256 dela ==== */
 
 </script>
 <style id="ta229-payslip">
 .ta229-slip .card{margin-top:10px}.ta229-slip .sums{margin-top:6px}.ta229-month{display:flex;align-items:center;gap:10px;margin-top:10px}.ta229-month span{color:var(--mut);font-size:13px}.ta229-month select{flex:1;min-height:42px}.ta229-foot{margin-top:10px;color:var(--mut);font-size:12px;text-align:center}
+</style>
+<style id="ta256-dela">
+/* ==== 256 dela ==== «Мои дела»: красный — только просрочено, оранжевый — срок скоро, изумрудный — ждёт действия */
+.ta256-dela{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px;margin:10px 0}
+.ta256-dela .ta253-section-head h3{font-size:15px}
+.ta256-dela .ta253-section-head span{font-size:12px;color:var(--mut)}
+.ta256-dela .ta253-section-head b.late{color:var(--red);font-weight:700}
+.ta256-empty{font-size:13px;color:var(--mut);padding:2px 0 4px}
+.ta256-item{display:grid;grid-template-columns:10px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.ta256-item:first-of-type{border-top:0}
+.ta256-item>i{width:8px;height:8px;border-radius:50%;background:var(--acc);align-self:start;margin-top:6px}
+.ta256-item.late>i{background:var(--red)}
+.ta256-item.soon>i{background:#F09A48}
+.ta256-item .tx{min-width:0;display:flex;flex-direction:column;gap:2px}
+.ta256-item .tx b{font-size:14px;color:var(--ink);overflow-wrap:anywhere}
+.ta256-item .tx span{font-size:12px;color:var(--mut);overflow-wrap:anywhere}
+.ta256-item .tx em{font-style:normal;font-size:12px;color:var(--ink2);overflow-wrap:anywhere}
+.ta256-item.late .tx em{color:var(--red)}
+.ta256-item.soon .tx em{color:#F09A48}
+.ta256-item .tx small{font-size:11.5px;color:var(--mut);overflow-wrap:anywhere}
+.ta256-item button{min-height:40px;padding:0 12px;border-radius:12px;border:1px solid var(--line);background:var(--card2);color:var(--ink);font-weight:650;font-size:13px;white-space:nowrap}
+.ta256-item.late button,.ta256-item.soon button{background:var(--acc);border-color:var(--acc);color:var(--acc-t)}
+#v20gDrv .ta256-dela{margin:0 0 12px}
+#v20gDrv .ta256-item button{all:unset;box-sizing:border-box;min-height:40px;padding:0 12px;border-radius:12px;border:1px solid var(--line);display:inline-flex;align-items:center;font-weight:650;font-size:13px;white-space:nowrap}
+#v20gDrv .ta256-item.late button,#v20gDrv .ta256-item.soon button{background:var(--acc);border-color:var(--acc);color:var(--acc-t)}
+@media (max-width:360px){.ta256-item{grid-template-columns:10px minmax(0,1fr)}.ta256-item button{grid-column:2;justify-self:start}}
 </style>
 <style id="ta3301-fit">
 /* ==== v33.0.1 fit ==== phones: nothing cut, covered or squeezed (Android 320–412, iPhone with notch / home indicator,
@@ -18658,6 +18841,7 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
     else flushPick();
   });
   window.addEventListener('online',function(){ if(S.mounted){ S.netOk=true; paintChips(); pump(); } });
+  window.addEventListener('ta:flush',function(){ if(S.mounted)pump(); });   /* 36.0 */
   window.addEventListener('offline',function(){ if(S.mounted){ paintChips(); } });
   setInterval(function(){ if(S.mounted){ pump(); paintChips(); } },10000);
 
@@ -20402,6 +20586,7 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
   }
   function result(id,r){ var f=P.watch[id]; delete P.watch[id]; if(f){ try{ f(r||{}); }catch(_){} } }
   window.addEventListener('online',function(){ flush(); });
+  window.addEventListener('ta:flush',function(){ flush(); });   /* 36.0 */
 
   /* ---------------------------------------------------------------- the device gate */
   function hideGate(){ var g=document.getElementById('v20rGate'); if(g)g.remove(); }
@@ -21180,6 +21365,7 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
     if(isDriver())paintDriver();
   }
   window.addEventListener('online',function(){ flush(); });
+  window.addEventListener('ta:flush',function(){ flush(); });   /* 36.0 */
   document.addEventListener('visibilitychange',function(){ if(!document.hidden)flush(); });
 
   /* ---------------------------------------------------------------- geolocation */
@@ -22839,6 +23025,7 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
     return base.apply(this,arguments);
   }; });
   window.addEventListener('online',function(){ try{ flush(); }catch(_){} });
+  window.addEventListener('ta:flush',function(){ try{ flush(); }catch(_){} });   /* 36.0 */
   setInterval(function(){ try{ if(rep()&&!document.hidden)flush(); }catch(_){} },20000);
   window.v20nReturns={version:'v20n',open:openReturn,doc:doc,queue:queue,flush:flush};   /* for the tests and other add-ons */
 })();
@@ -23635,6 +23822,7 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
     paintQ(); if(LAYER.isOpen())LAYER.paint(); else enhanceSoon();
   }
   window.addEventListener('online',pump);
+  window.addEventListener('ta:flush',pump);   /* 36.0 */
   setInterval(function(){ if(wmsOn())pump(); },10000);
   /* only a real change touches the DOM (the observer of the warehouse screen would call this again and again) */
   function paintQ(){ var n=pending().length, el=byId('v20wQline'); if(!el)return; var t=n?'Ждут сервера: '+n+' — уйдут сами, когда будет сеть':''; if(el.hidden!==!n)el.hidden=!n; if(el.textContent!==t)el.textContent=t; }
@@ -24273,7 +24461,7 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
     if(card){ card.classList.add('v20w-sumcard');
       var tb=card.querySelector('.v20g-sum b'), mine=card.querySelector('.v20g-sum+.v20g-note'), ho=card.querySelector('[data-g="handover"]');
       var mini=document.createElement('div'); mini.className='v20w-sticky v20w-mini';
-      mini.innerHTML='<div class="v20w-minibar" hidden><span><b>Точек '+E(tb?tb.textContent:'')+'</b>'+(mine?' · '+E(mine.textContent.replace(/^У меня:\s*/,'').replace(/^денег пока нет$/,'денег нет')):'')+'</span>'
+      mini.innerHTML='<div class="v20w-minibar" hidden><span><b>Точек '+E(tb?tb.textContent:'')+'</b>'+(mine?' · '+E(mine.textContent.replace(/^[^:]{1,20}:\s*/,'').replace(/^денег пока нет$/,'денег нет')):'')+'</span>'
         +(ho?'<button class="pri" data-v20w="ho">Сдать кассу</button>':'')+'</div>';
       card.parentNode.insertBefore(mini,card);
       if(!el.__v20wMini){ el.__v20wMini=1; el.addEventListener('scroll',miniSync,{passive:true}); }
@@ -24823,7 +25011,7 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
   }
   var DT=0; function scheduleDiff(){ clearTimeout(DT); DT=setTimeout(function(){ try{ diff(); }catch(e){ console.warn('v20d diff',e); } },150); }
   wrap('tdApplyCatalog',function(base){ return function(){ var r=base.apply(this,arguments); try{ if(rep())scheduleDiff(); }catch(_){} return r; }; });
-  try{ window.addEventListener('online',function(){ setTimeout(flush,1500); }); }catch(_){}
+  try{ window.addEventListener('online',function(){ setTimeout(flush,1500); }); window.addEventListener('ta:flush',function(){ flush(); }); }catch(_){}
 
   window.taV20d={version:VER,binOk:binOk,openEdit:openEdit,play:play,sounds:SOUNDS,events:EVENTS,classify:classify,outlets:outletsOf,queue:queue,flush:flush};
 })();
@@ -27582,6 +27770,7 @@ html.ta3413 #v20gDrv .v20g-stop,html.ta3413 #view #cartRows .crow[data-ca]{touch
     queue().forEach(function(x){ if(x.st==='sent')watch(x.id); });
   }
   window.addEventListener('online',function(){ setTimeout(flush,800); });
+  window.addEventListener('ta:flush',function(){ flush(); });   /* 36.0 */
   var VIEWST=null;
   function repaint(){ try{ if(VIEWST&&document.getElementById('ta3414Cnt'))VIEWST(); }catch(_){} }
   function hist(){
@@ -27944,7 +28133,7 @@ html body #view .ref-catalog.ta355-cat #refFilter,html body #view .ref-catalog.t
   grid-column:auto!important;grid-row:auto!important;padding:0!important;display:grid!important;place-items:center!important;font-size:0!important;border-radius:14px!important}
 html body #view .ref-catalog.ta355-cat #ta355More{background:var(--card,#161B1B);border:1px solid var(--line,#2B3434);color:var(--ink,#F0EDE3);font-size:20px!important;line-height:1}
 html body #view .ref-catalog.ta355-cat #refKpis{display:flex!important;flex-wrap:wrap!important;gap:8px!important;overflow:visible!important;margin:10px 0 12px!important}
-html body #view .ref-catalog.ta355-cat #refKpis>button{flex:0 1 auto!important;min-width:0!important;width:auto!important;height:36px!important;min-height:36px!important;padding:0 10px!important;
+html body #view .ref-catalog.ta355-cat #refKpis>button{flex:0 1 auto!important;min-width:0!important;width:auto!important;height:44px!important;min-height:44px!important;/* 36.0: 44 px — a finger, not a mouse */padding:0 10px!important;
   border-radius:12px!important;display:inline-flex!important;align-items:center!important;gap:6px!important;white-space:nowrap!important;margin:0!important}
 html body #view .ref-catalog.ta355-cat #refKpis>button>span{display:inline-flex!important;flex-direction:row-reverse!important;align-items:center!important;gap:6px!important}
 html body #view .ref-catalog.ta355-cat #refKpis>button b{font-size:13px!important;line-height:1!important;font-weight:700!important;color:var(--mut,#909E97)!important}
@@ -28103,14 +28292,15 @@ html body #v20gDrv .v20p-help{border:0!important;background:none!important;paddi
       var s=b.dataset.stock22, act=b.classList.contains('active');
       var on=(s&&keep[s])||act; if(s==='fav'&&!act&&num((q1('b',b)||{}).textContent)===0)on=false;
       if(on)b.style.removeProperty('display'); else hide(b);
-      if(s==='all'){ var lab=q1('span span',b); if(lab&&lab.textContent!=='Все')lab.textContent='Все'; }
+      if(s==='all'){ var lab=q1('span span',b); if(lab&&lab.textContent!==(window.TA_LANG?TA_LANG.t('Все'):'Все'))lab.textContent=(window.TA_LANG?TA_LANG.t('Все'):'Все'); }
       var nb=q1('b',b); if(nb&&nb.style.fontSize!=='13px'){ nb.style.setProperty('font-size','13px','important'); nb.style.setProperty('line-height','1','important'); }
     });
     var cats=[]; try{ cats=CATALOG.cats||[]; }catch(_){}
     var cb=q1('#ta355Cat',k);
     if(cats.length>1){
       if(!cb){ cb=D.createElement('button'); cb.type='button'; cb.id='ta355Cat'; cb.className='ref-kpi ta296-noicon'; cb.onclick=pickCat; k.insertBefore(cb,k.firstChild); }
-      var nm=catName(); var txt=(nm||'Категория')+' ▾'; if(cb.textContent!==txt)cb.textContent=txt; cb.classList.toggle('active',!!nm);
+      /* 36.0: the word in the language of the screen — the Russian word here undid the Kazakh one on every repaint («Категория ▾» on a Kazakh phone) */
+      var nm=catName(), tr=(window.TA_LANG&&TA_LANG.t)||function(x){ return x; }; var txt=(nm||tr('Категория'))+' ▾'; if(cb.textContent!==txt)cb.textContent=txt; cb.classList.toggle('active',!!nm);
     }else if(cb)cb.remove();
   }
   function pickCat(){
@@ -28214,7 +28404,7 @@ html body #v20gDrv .v20p-help{border:0!important;background:none!important;paddi
     }
     if(vw==='admin'){
       var ah=q1('.ta26-admin-head',v); if(ah)ah.classList.add('ta355-nohead');
-      var adv=q1('.ta26-admin-nav [data-a26="advanced"]',v); if(adv&&adv.textContent!=='Ещё')adv.textContent='Ещё';
+      var adv=q1('.ta26-admin-nav [data-a26="advanced"]',v); if(adv&&adv.textContent!==(window.TA_LANG?TA_LANG.t('Ещё'):'Ещё'))adv.textContent=(window.TA_LANG?TA_LANG.t('Ещё'):'Ещё');
       qa('.ta26-admin-panel .note, .ta26-admin-panel .card.pad>div',v).filter(function(n){ return n.classList.contains('note')||(!n.className&&!n.children.length); }).forEach(function(n){ if((n.textContent||'').length>70)clamp(n); });
     }
   }
@@ -28535,7 +28725,7 @@ html body #view #ochips.ta355-chips>select.ta355-more{flex:1 1 auto!important;mi
       var docs=sortDocs((s.docs||[]).filter(function(d){ return d&&d.k==='order'; })).slice(0,admin()?5:3);
       list.classList.add('tds-list');
       list.innerHTML=docs.length?docs.map(function(d){ return docRow(d,!admin()); }).join(''):'<div class="ta253-empty">Заказов пока нет</div>';
-      var h3=q1('.ta253-section-head h3',sec); if(h3&&h3.textContent!=='Последние заказы')h3.textContent='Последние заказы';
+      var h3=q1('.ta253-section-head h3',sec); if(h3&&h3.textContent!==(window.TA_LANG?TA_LANG.t('Последние заказы'):'Последние заказы'))h3.textContent=(window.TA_LANG?TA_LANG.t('Последние заказы'):'Последние заказы');
       bindDocs(list);
     }
   }
@@ -28648,7 +28838,7 @@ html body #view #ochips.ta355-chips>select.ta355-more{flex:1 1 auto!important;mi
     qa('.ta22-stat',v).forEach(function(t){ var u=((q1('u',t)||{}).textContent||'').trim(), i=q1('i',t); if(!i)return;
       if(u==='Долг клиентов'){ var b=q1('b',t), dv=mon(sales().sum.debt); if(b&&b.textContent!==dv)b.textContent=dv; }
       var w=u==='Оборот'?'₸ за 12 месяцев':u==='Активны в месяце'?'есть покупки':u==='Клиентов'?'с покупками и закреплённые':''; if(w&&i.textContent!==w)i.textContent=w; });
-    var head=q1('.ta22-tr.head',v); if(head){ var c2=head.children[1]; if(c2&&c2.textContent!=='Покупок')c2.textContent='Покупок'; var c3=head.children[2]; if(c3&&c3.textContent!=='Оборот, год')c3.textContent='Оборот, год'; }
+    var head=q1('.ta22-tr.head',v); if(head){ var c2=head.children[1]; if(c2&&c2.textContent!==(window.TA_LANG?TA_LANG.t('Покупок'):'Покупок'))c2.textContent=(window.TA_LANG?TA_LANG.t('Покупок'):'Покупок'); var c3=head.children[2]; if(c3&&c3.textContent!==(window.TA_LANG?TA_LANG.t('Оборот, год'):'Оборот, год'))c3.textContent=(window.TA_LANG?TA_LANG.t('Оборот, год'):'Оборот, год'); }
   }
   /* the card of a client: the program's numbers and documents */
   function clientCard(key){
@@ -28828,7 +29018,7 @@ html body #view #ochips.ta355-chips>select.ta355-more{flex:1 1 auto!important;mi
       if(!card){ var grid=q1('.ta26-menu-group:nth-child(2) .ta26-menu-grid',body)||q1('.ta26-menu-grid',body); if(!grid)return;
         grid.insertAdjacentHTML('beforeend','<button class="ta26-menu-card" data-ta26-menu="audit" data-tds-new="1"><span class="ta26-menu-ico"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg></span><span class="ta26-menu-copy"><b>Журнал действий</b><span>Кто и что делал в программе</span></span></button>');
         card=q1('[data-ta26-menu="audit"]',body); card.onclick=function(){ try{ closeSheet(); }catch(_){} setTimeout(function(){ go('audit'); },70); }; }
-      var sp=q1('.ta26-menu-copy span',card); if(sp&&sp.textContent!=='Кто и что делал в программе')sp.textContent='Кто и что делал в программе';
+      var sp=q1('.ta26-menu-copy span',card); if(sp&&sp.textContent!==(window.TA_LANG?TA_LANG.t('Кто и что делал в программе'):'Кто и что делал в программе'))sp.textContent=(window.TA_LANG?TA_LANG.t('Кто и что делал в программе'):'Кто и что делал в программе');
     }
     var ap=q1('[data-ta354] .ta26-menu-copy span',body); if(ap&&!/Заказы/.test(ap.textContent))ap.textContent='Заказы, расходы, возвраты, списания';
   }
@@ -29365,6 +29555,454 @@ html body #view .ta253-kpis>.ta253-kpi u{white-space:normal!important;overflow:v
   document.addEventListener('ta:lang',measure);
   [300,1500,4000].forEach(function(ms){ setTimeout(measure,ms); });
   try{ var t=document.getElementById('tabs'); if(t&&window.ResizeObserver)new ResizeObserver(measure).observe(t); }catch(_){}
+})();
+</script>
+<style id="ta36-field-style">
+/* 36.0 — the phone on the road (sales reps and drivers in Kazakhstan): what is waiting for the internet, what went, what failed */
+#syncPill .ta36-qn{position:absolute;top:1px;right:1px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:#F09A48;color:#151919;
+  font:700 10.5px/16px system-ui,-apple-system,"Segoe UI",sans-serif;text-align:center;pointer-events:none;box-sizing:border-box}
+html.ta3413 #app #top #yDot.dt.err,html.ta3413 #app #top #yDot.dt.wait,#top #yDot.dt.err,#top #yDot.dt.wait{background:#F09A48!important}
+html.ta3413 .ta253-status[data-k="err"] i,html.ta3413 .ta253-status[data-k="wait"] i,.ta253-status[data-k="err"] i,.ta253-status[data-k="wait"] i{background:#F09A48!important;animation:none!important}
+.ta36-chip{display:inline-flex;align-items:center;gap:5px;min-height:22px;padding:0 9px;border-radius:999px;font-size:12px;font-weight:650;line-height:1;white-space:nowrap;vertical-align:middle}
+.ta36-chip i{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.ta36-chip.wait,.ta36-chip.err{color:#F09A48;background:rgba(240,154,72,.13)}
+.ta36-chip.sent{color:#78B798;background:rgba(120,183,152,.13)}
+.item .h .ta36-chip{margin-left:6px}
+.ta36-more{display:flex!important;align-items:center;justify-content:center;gap:8px;width:100%;min-height:48px;margin:10px 0 4px;font-size:15px}
+.ta36-more b{font-weight:700;opacity:.75}
+.ta36-ob{display:grid;gap:12px}
+.ta36-ob-head{display:grid;gap:4px;padding:14px 16px;border-radius:16px;background:rgba(240,237,227,.045);border:1px solid rgba(240,237,227,.08)}
+.ta36-ob-head b{font-size:17px}
+.ta36-ob-head span{font-size:14px;line-height:1.4;color:var(--c-ink2,#BDC6C2)}
+.ta36-ob-head.err{border-color:rgba(240,154,72,.35)}
+.ta36-ob h4{margin:6px 2px 0;font-size:13px;font-weight:700;letter-spacing:.02em;color:var(--c-mut,#899890);text-transform:uppercase}
+.ta36-ob-list{display:grid;gap:8px}
+.ta36-ob-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center;min-height:56px;padding:10px 14px;border-radius:14px;
+  background:var(--c-surface,#151919);border:1px solid rgba(240,237,227,.075)}
+.ta36-ob-row>div{min-width:0}
+.ta36-ob-row b{display:block;font-size:15px;font-weight:650;line-height:1.3;overflow-wrap:anywhere}
+.ta36-ob-row small{display:block;margin-top:3px;font-size:13px;line-height:1.35;color:var(--c-mut,#899890);overflow-wrap:anywhere}
+.ta36-ob-row{align-items:start}.ta36-ob-row>.ta36-chip{margin-top:1px}
+.ta36-ob-row .why{grid-column:1/-1;font-size:13.5px;line-height:1.4;color:var(--c-ink2,#BDC6C2)}
+.ta36-ob-row .why u{text-decoration:none;font-weight:700;color:#F09A48}
+.ta36-ob-row .acts{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap}
+.ta36-ob-row .acts .btn{flex:1 1 140px;min-height:44px}
+.ta36-ob-empty{padding:18px 16px;border-radius:16px;border:1px dashed rgba(240,237,227,.14);font-size:14px;line-height:1.45;color:var(--c-ink2,#BDC6C2)}
+.ta36-ob-empty b{display:block;margin-bottom:4px;font-size:16px;color:var(--c-ink,#F0EEE7)}
+.ta36-ob .btn{min-height:48px}
+.ta36-syncrow{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:52px;margin:10px 0 2px;padding:10px 14px;border-radius:14px;
+  border:1px solid rgba(240,154,72,.35);background:rgba(240,154,72,.08);color:var(--c-ink,#F0EEE7);font:inherit;font-size:15px;font-weight:650;text-align:left}
+.ta36-syncrow.ok{border-color:rgba(240,237,227,.1);background:rgba(240,237,227,.04)}
+#ta3413Ptr.ta36-ptr{z-index:2147481400}
+/* tap targets of a phone: at least 44 px (Apple HIG 44 pt, Material 48 dp) — the close cross of a sheet and the filter chips of the catalogue were 35–36 px */
+@media (max-width:767.98px){
+  html body #sheet #shX{min-width:44px!important;min-height:44px!important}
+  html body #view .ref-kpi,html body #view #ta355Cat,html body #view .ref-cat,html body #view .chips .chip{min-height:44px!important}
+}
+</style>
+<script id="ta36-field">
+/* =====================================================================
+   36.0 — телефон в дороге (торговые и водители в Казахстане): связь бывает не везде.
+   1. «Отправка» — всё, что сделано на этом телефоне и ещё не дошло до сервера, одним списком: заказы (очередь DB.queue и
+      отклонённые DB.repFailed), оплаты и возвраты в заказе (та же очередь), заявки на клиентов (trp.req.*), правки карточек
+      (v20d.edits.*), визиты, задачи и сообщения (ta.v20r.q.*), операции водителя (ta.v20g.q.*: доставка, оплата, отказ, касса),
+      возвраты (v20n.q.*), пересчёты на реализации (ta3414.cnt.*), операции склада (ta20w.q.*). У каждой строки — состояние словами:
+      «ждёт связи», «отправлено», «ошибка» + что делать. Очереди не меняются: список только читает их; повтор отправки — тем же
+      путём, что и раньше (у операции свой постоянный номер — сервер применяет её один раз, повтор не делает дубля).
+   2. Метка связи в шапке: число того, что ждёт отправки (оранжевая — внимание); касание — список «Отправка».
+   3. Отправка сама: при появлении сети, при возврате в приложение и раз в 25 с, пока есть что отправлять (раньше заказ без сети
+      ждал следующего изменения). Событие «ta:flush» будит очереди всех блоков.
+   4. На карточке заказа — «ждёт связи» / «ошибка» / «отправлено».
+   5. Потянуть экран вниз — обновить (Главная, Каталог, Заказы, Клиенты, Долги …), как на маршруте водителя.
+   6. «Показать ещё» подгружается само, когда список докручен до конца.
+   ===================================================================== */
+(function(){
+  'use strict';
+  var D=document;
+  function me(){ try{ return ME||null; }catch(_){ return null; } }
+  function app(){ var m=me(); return m?String(m.id||''):''; }
+  function lsGet(k,d){ try{ var v=localStorage.getItem(k); return v?JSON.parse(v):d; }catch(_){ return d; } }
+  function lsSet(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(_){} }
+  function arr(v){ return Array.isArray(v)?v:[]; }
+  function E(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+  function n(v){ v=Number(v); return isFinite(v)?v:0; }
+  function sum(v){ try{ return (money(v)+' '+(CFG&&CFG.ВАЛЮТА||'₸')).replace(/ /g,'\u00a0'); }catch(_){ return String(Math.round(n(v))); } }
+  function online(){ return navigator.onLine!==false; }
+  function hm(t){ try{ var d=new Date(n(t)); return ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2); }catch(_){ return ''; } }
+  function when(t){
+    t=n(t); if(!t)return '';
+    var d=new Date(t), now=new Date();
+    if(d.toDateString()===now.toDateString())return hm(t);
+    return ('0'+d.getDate()).slice(-2)+'.'+('0'+(d.getMonth()+1)).slice(-2)+' '+hm(t);
+  }
+  function say(t){ try{ toast(t); }catch(_){} }
+
+  /* ------------------------------------------------------------ names of the clients / stops behind an operation */
+  function repDoc(){ try{ var r=DB&&DB.td&&DB.td.rep; return r&&String(r.appId)===app()?r:null; }catch(_){ return null; } }
+  function clientName(cid){
+    if(!cid)return '';
+    var c=arr((repDoc()||{}).clients).find(function(x){ return x&&String(x.id).replace(/-/g,'')===String(cid).replace(/-/g,''); });
+    return c?String(c.name||''):'';
+  }
+  function stopName(id){
+    try{ var d=window.taRoutes&&taRoutes.doc(), rs=arr(d&&d.routes);
+      for(var i=0;i<rs.length;i++){ var s=arr(rs[i].stops).find(function(x){ return x&&x.id===id; }); if(s)return String(s.cn||s.n||''); } }catch(_){}
+    return '';
+  }
+  /* the client search of «Клиенты» also finds the BIN and the code of a client of the rep (vClients22) */
+  var HAY={at:0,map:null};
+  window.taClientHay=function(name){
+    var r=repDoc(); if(!r)return '';
+    if(!HAY.map||HAY.at!==r){ HAY.at=r; HAY.map={}; arr(r.clients).forEach(function(c){ if(c&&c.name){ var k=String(c.name).toLowerCase().replace(/\s+/g,' ').trim(); HAY.map[k]=[c.bin,c.code,c.id,c.phone,c.address].filter(Boolean).join(' '); } }); }
+    return HAY.map[String(name||'').toLowerCase().replace(/\s+/g,' ').trim()]||'';
+  };
+
+  /* ------------------------------------------------------------ 1. everything that waits, went or failed */
+  var KIND={
+    visit:'Визит', task:'Задача', problem:'Сообщение о проблеме', prefs:'Настройки уведомлений',
+    delivered:'Доставка', pay:'Оплата', partial:'Частичный отказ', refused:'Отказ', handover:'Сдача кассы', point:'Отметка у клиента',
+    inventory_done:'Пересчёт склада', return_receive:'Приём возврата', trip_accept:'Приём рейса'
+  };
+  var FIX_ORDER='Нажмите «Повторить». Если ошибка повторится — позвоните оператору: заказ сохранён на этом телефоне и не пропадёт.';
+  var FIX_OP='Нажмите «Отправить сейчас». Если ошибка повторится — позвоните оператору или руководителю.';
+  function items(){
+    var out=[], id=app(); if(!id)return out;
+    /* orders, payments and returns in an order */
+    try{
+      arr(DB&&DB.queue).forEach(function(op){
+        if(!op||op.type!=='order.save'||!op.order)return; var o=op.order;
+        if(!isAdmin()&&String(o.uid||'')!==id)return;
+        out.push({k:'o:'+o.id,oid:o.id,kind:'order',t:'Заказ '+(o.no||''),s:[o.client,o.total!=null?sum(o.total):''].filter(Boolean).join(' · '),st:'wait',at:n(op.at)});
+      });
+      arr(DB&&DB.repFailed).forEach(function(x){
+        var o=x&&x.op&&x.op.order; if(!o)return;
+        out.push({k:'o:'+o.id,oid:o.id,kind:'order',t:'Заказ '+(o.no||''),s:[o.client,o.total!=null?sum(o.total):''].filter(Boolean).join(' · '),st:'err',at:n(x.at),
+          why:plain(x.err),fix:FIX_ORDER,acts:['retry','drop']});
+      });
+    }catch(_){}
+    /* new clients */
+    arr(lsGet('trp.req.'+id,[])).forEach(function(x){
+      if(!x||!x.id)return; var nm=(x.client&&x.client.name)||'';
+      var it={k:'r:'+x.id,kind:'client',t:'Новый клиент «{0}»'.replace('{0}',nm),s:'Заявка оператору',at:n(x.createdAt)};
+      if(x.failed&&!x.sent){ it.st='err'; it.why=plain(x.err); it.fix='Проверьте данные клиента и отправьте заявку ещё раз из «Клиенты». Если ошибка повторится — позвоните оператору.'; }
+      else if(!x.sent)it.st='wait'; else{ it.st='sent'; it.sentAt=n(x.createdAt); }
+      out.push(it);
+    });
+    /* changes of a client card */
+    arr(lsGet('v20d.edits.'+id,[])).forEach(function(x){
+      if(!x||!x.id)return;
+      out.push({k:'e:'+x.id,kind:'edit',t:'Изменение карточки клиента',s:(x.client&&x.client.name)||clientName(x.cid),st:x.sent?'sent':'wait',at:n(x.createdAt),sentAt:n(x.createdAt)});
+    });
+    /* visits, tasks, messages of the rep */
+    arr(lsGet('ta.v20r.q.'+id,[])).forEach(function(op){
+      if(!op||!op.opId||op.kind==='device')return;
+      out.push({k:'p:'+op.opId,kind:op.kind,t:KIND[op.kind]||'Операция',s:clientName(op.cid)||'',st:'wait',at:n(op.createdAt)});
+    });
+    /* the driver's route: delivery, payment, refusal, cash */
+    arr(lsGet('ta.v20g.q.'+id,[])).forEach(function(op){
+      if(!op||!op.opId)return;
+      if(op.kind==='point'&&op.reason==='live')return;
+      var s=op.stop?stopName(op.stop):clientName(op.cid);
+      if(op.kind==='pay'&&op.amount!=null)s=[s,sum(op.amount)].filter(Boolean).join(' · ');
+      out.push({k:'g:'+op.opId,kind:op.kind,t:KIND[op.kind]||'Операция',s:s,st:'wait',at:n(op.createdAt)});
+    });
+    /* returns from a client */
+    arr(lsGet('v20n.q.'+id,[])).forEach(function(x){
+      if(!x||!x.id)return; var st=x.st==='queued'?'wait':x.st==='fail'?'err':'sent';
+      var it={k:'n:'+x.id,kind:'return',t:'Возврат'+(x.no?' '+x.no:''),s:x.cn||'',st:st,at:n(x.createdAt||x.at),sentAt:n(x.sentAt||x.createdAt)};
+      if(st==='err'){ it.why=plain(x.msg); it.fix='Откройте возврат в карточке клиента и отправьте его ещё раз. Если ошибка повторится — позвоните оператору.'; }
+      out.push(it);
+    });
+    /* counts on the shelves of a chain */
+    arr(lsGet('ta3414.cnt.'+id,[])).forEach(function(x){
+      if(!x||!x.id)return; var st=x.st==='queued'?'wait':x.st==='fail'?'err':'sent';
+      var it={k:'c:'+x.id,kind:'count',t:'Пересчёт на реализации',s:x.title||'',st:st,at:n(x.createdAt||x.at),sentAt:n(x.createdAt||x.at)};
+      if(st==='err'){ it.why=plain(x.msg); it.fix=FIX_OP; }
+      out.push(it);
+    });
+    /* the warehouse operations of a driver / storekeeper */
+    arr(lsGet('ta20w.q.'+id,[])).forEach(function(op){
+      if(!op||!op.opId||op.appId!==id)return;
+      var st=op.state==='queued'?'wait':op.state==='error'?'err':'sent';
+      var it={k:'w:'+op.opId,kind:op.kind,t:KIND[op.kind]||'Операция склада',s:'',st:st,at:n(op.createdAt),sentAt:n(op.doneAt||op.createdAt)};
+      if(st==='err'){ it.why=plain(op.result&&op.result.msg); it.fix=FIX_OP; }
+      out.push(it);
+    });
+    return out;
+  }
+  /* a technical error text in words a person understands */
+  function plain(m){
+    m=String(m||'').replace(/^Firebase:\s*/,'').trim();
+    if(!m)return 'Сервер не принял.';
+    if(/permission|insufficient|нет доступа|denied/i.test(m))return 'Сервер не принял: нет прав на это действие.';
+    if(/HTTP\s*5\d\d|internal|unavailable|timeout|не ответил|fetch|network/i.test(m))return 'Сервер не ответил.';
+    return m.length>160?m.slice(0,157)+'…':m;
+  }
+
+  /* «отправлено»: what left a queue without an error (the queues forget a sent operation) is remembered here for a day */
+  function sentKey(){ return 'ta36.sent.'+app(); }
+  function waitKey(){ return 'ta36.wait.'+app(); }
+  var DAY=864e5;
+  function sentLog(){ return arr(lsGet(sentKey(),[])).filter(function(x){ return x&&Date.now()-n(x.sentAt)<DAY; }); }
+  var LAST={sig:''};
+  function track(list){
+    if(!app())return;
+    var now={}, prev=lsGet(waitKey(),{})||{}, log=sentLog(), changed=false;
+    list.forEach(function(x){ if(x.st!=='sent')now[x.k]={t:x.t,s:x.s,kind:x.kind,oid:x.oid||''}; });
+    Object.keys(prev).forEach(function(k){
+      if(now[k])return;
+      var p=prev[k]; if(!p||log.some(function(x){ return x.k===k; }))return;
+      log.unshift({k:k,t:p.t,s:p.s,kind:p.kind,oid:p.oid,st:'sent',sentAt:Date.now()}); changed=true;
+    });
+    var sig=Object.keys(now).sort().join('|');
+    if(sig!==LAST.sig||changed){ LAST.sig=sig; lsSet(waitKey(),now); }
+    if(changed)lsSet(sentKey(),log.slice(0,40));
+  }
+  /* the queues can hold photos (visits, returns, a Kaspi receipt): they are read at most every 1.5 s, not on every repaint */
+  var CACHE={at:0,v:null,app:''};
+  function state(){
+    if(CACHE.v&&CACHE.app===app()&&Date.now()-CACHE.at<1500)return CACHE.v;
+    var list=items(); track(list);
+    var wait=list.filter(function(x){ return x.st==='wait'; }), err=list.filter(function(x){ return x.st==='err'; });
+    var have={}; list.forEach(function(x){ have[x.k]=1; });
+    var sent=list.filter(function(x){ return x.st==='sent'&&Date.now()-n(x.sentAt)<DAY; })
+      .concat(sentLog().filter(function(x){ return !have[x.k]; }))
+      .sort(function(a,b){ return n(b.sentAt)-n(a.sentAt); });
+    CACHE={at:Date.now(),app:app(),v:{wait:wait,err:err,sent:sent}};
+    return CACHE.v;
+  }
+  function fresh(){ CACHE.at=0; }
+  window.taOutbox={state:state,open:openOutbox,kick:kick,
+    /* the state of one order for its card: 'wait' | 'err' | 'sent' (the last 30 minutes) | '' */
+    order:function(id){
+      id=String(id||''); if(!id)return '';
+      try{
+        if(arr(DB.repFailed).some(function(x){ return x&&x.op&&x.op.order&&String(x.op.order.id)===id; }))return 'err';
+        if(arr(DB.queue).some(function(op){ return op&&op.type==='order.save'&&op.order&&String(op.order.id)===id; }))return 'wait';
+        if(state().sent.some(function(x){ return x.oid&&String(x.oid)===id&&Date.now()-n(x.sentAt)<30*6e4; }))return 'sent';
+      }catch(_){}
+      return '';
+    }
+  };
+
+  /* ------------------------------------------------------------ 2. sending: now, when the network is back, on return, by a timer */
+  var KICKING=0;
+  function kick(loud){
+    if(!me())return Promise.resolve(false);
+    var p=Promise.resolve(false);
+    try{ if(typeof flush==='function')p=Promise.resolve(flush()).catch(function(){ return false; }); }catch(_){}
+    try{ window.dispatchEvent(new Event('ta:flush')); }catch(_){}
+    KICKING=Date.now(); fresh();
+    return p.then(function(r){ fresh(); setTimeout(function(){ fresh(); paint(); },600); setTimeout(function(){ fresh(); paint(); },2500); return r; });
+  }
+  window.addEventListener('online',function(){ setTimeout(function(){ kick(); },400); });
+  D.addEventListener('visibilitychange',function(){ if(!D.hidden&&online())setTimeout(function(){ kick(); },300); });
+  setInterval(function(){
+    try{
+      if(D.hidden||!me())return;
+      var s=state();
+      if(s.wait.length&&online())kick();
+      paint();
+    }catch(_){}
+  },25000);
+  /* «Проверить данные сейчас» / the sync pill: first what waits goes, then the fresh data come */
+  if(typeof window.syncNow==='function'){
+    var baseSync=window.syncNow;
+    window.syncNow=function(){ var a=arguments, self=this; return kick().then(function(){ return baseSync.apply(self,a); }); };
+    try{ syncNow=window.syncNow; }catch(_){}
+  }
+
+  /* ------------------------------------------------------------ 3. the header: a number on the sync dot, words in the status */
+  if(typeof window.pending==='function'){
+    window.pending=function(){ try{ var s=state(); return s.wait.length+s.err.length; }catch(_){ return 0; } };
+    try{ pending=window.pending; }catch(_){}
+  }
+  if(typeof window.syncState==='function'){
+    var baseState=window.syncState;
+    window.syncState=function(){
+      var r=baseState.apply(this,arguments)||{};
+      try{
+        if(r.txt==='обновить'||r.txt==='вход')return r;
+        var s=state();
+        if(s.err.length)return {k:'err',txt:'ошибка отправки',full:'Что-то не отправилось ('+s.err.length+'). Нажмите на метку связи — там написано, что делать.'};
+        if(s.wait.length&&!online())return {k:'err',txt:'ждёт связи · '+s.wait.length,full:'Нет интернета. Сделанное сохранено на телефоне и уйдёт само, когда появится связь.'};
+        if(s.wait.length)return {k:'wait',txt:'отправляем · '+s.wait.length,full:'Отправляем сделанное на сервер. Если связь слабая — повторим сами.'};
+      }catch(_){}
+      return r;
+    };
+    try{ syncState=window.syncState; }catch(_){}
+  }
+  function paint(){
+    try{
+      var pill=D.getElementById('syncPill'); if(!pill||!me())return;
+      var s=state(), c=s.wait.length+s.err.length, b=pill.querySelector('.ta36-qn');
+      if(c){ if(!b){ b=D.createElement('b'); b.className='ta36-qn'; b.setAttribute('aria-hidden','true'); pill.appendChild(b); } if(b.textContent!==String(c))b.textContent=String(c); }
+      else if(b)b.remove();
+      var st=syncState();
+      pill.setAttribute('aria-label',(st&&st.full)||'Связь');
+      D.querySelectorAll('.ta253-status').forEach(function(x){ if(x.getAttribute('data-k')!==st.k)x.setAttribute('data-k',st.k||'ok'); });
+    }catch(_){}
+  }
+  if(typeof window.paintSync==='function'){
+    var basePaint=window.paintSync;
+    window.paintSync=function(){ var r=basePaint.apply(this,arguments); paint(); return r; };
+    try{ paintSync=window.paintSync; }catch(_){}
+  }
+  ['online','offline'].forEach(function(ev){ window.addEventListener(ev,function(){ setTimeout(function(){ try{ paintSync(); }catch(_){} },50); }); });
+  /* the pill opens the list when something waits or failed (an update / a sign-in keep their own action) */
+  D.addEventListener('click',function(e){
+    var p=e.target&&e.target.closest&&e.target.closest('#syncPill'); if(!p||!me())return;
+    try{ if(NEWVER)return; }catch(_){}
+    var s=state(); if(!s.wait.length&&!s.err.length)return;
+    e.preventDefault(); e.stopImmediatePropagation(); openOutbox();
+  },true);
+
+  /* ------------------------------------------------------------ 4. the list «Отправка» */
+  function chip(st){
+    var t={wait:'ждёт связи',err:'ошибка',sent:'отправлено'}[st]||'';
+    return t?'<span class="ta36-chip '+st+'"><i></i><span>'+t+'</span></span>':'';
+  }
+  function row(x){
+    var meta=[x.s,x.st==='sent'?(x.sentAt?when(x.sentAt):''):(x.at?when(x.at):'')].filter(Boolean).join(' · ');
+    var h='<div class="ta36-ob-row" data-k="'+E(x.k)+'"><div><b>'+E(x.t)+'</b>'+(meta?'<small>'+E(meta)+'</small>':'')+'</div>'+chip(x.st);
+    if(x.st==='err'){
+      h+='<div class="why"><u>Что случилось:</u> '+E(x.why||'Сервер не принял.')+'<br><u>Что делать:</u> '+E(x.fix||FIX_OP)+'</div>';
+      if(x.acts&&x.acts.length)h+='<div class="acts">'+(x.acts.indexOf('retry')>=0?'<button type="button" class="btn pri" data-ob="retry">Повторить</button>':'')
+        +(x.acts.indexOf('drop')>=0?'<button type="button" class="btn" data-ob="drop">Отменить изменения</button>':'')+'</div>';
+    }
+    return h+'</div>';
+  }
+  function body(){
+    var s=state(), off=!online(), h='';
+    if(s.err.length)h+='<div class="ta36-ob-head err"><b>Не всё отправилось</b><span>Ниже — что случилось и что делать. Остальное сохранено на телефоне.</span></div>';
+    else if(s.wait.length)h+='<div class="ta36-ob-head"><b>'+(off?'Нет интернета':'Отправляем')+'</b><span>'+(off?'Всё сохранено на телефоне и уйдёт само, когда появится связь. Можно работать дальше.':'Если связь слабая, телефон повторит сам — дублей не будет.')+'</span></div>';
+    if(s.wait.length||s.err.length)h+='<button type="button" class="btn pri" id="ta36Send">Отправить сейчас</button>';
+    if(s.err.length)h+='<h4>Ошибка — что делать · '+s.err.length+'</h4><div class="ta36-ob-list">'+s.err.map(row).join('')+'</div>';
+    if(s.wait.length)h+='<h4>Ждёт связи · '+s.wait.length+'</h4><div class="ta36-ob-list">'+s.wait.map(row).join('')+'</div>';
+    if(!s.wait.length&&!s.err.length)h+='<div class="ta36-ob-empty"><b>Всё отправлено</b>Заказы, визиты и оплаты, сделанные без интернета, появятся здесь и уйдут сами, когда будет связь.</div>';
+    if(s.sent.length)h+='<h4>Отправлено за сутки · '+s.sent.length+'</h4><div class="ta36-ob-list">'+s.sent.slice(0,20).map(row).join('')+'</div>';
+    return '<div class="ta36-ob" id="ta36Ob">'+h+'</div>';
+  }
+  function openOutbox(){
+    fresh();
+    sheet('Отправка',body(),function(el){ wire(el); });
+  }
+  function repaintSheet(){ fresh(); var el=D.getElementById('ta36Ob'); if(!el)return; var box=el.parentNode; el.outerHTML=body(); wire(box); }
+  function wire(el){
+    var b=el.querySelector('#ta36Send');
+    if(b)b.onclick=function(){
+      if(!online()){ say('Нет интернета — отправим сами, когда появится связь'); return; }
+      b.disabled=true; b.textContent='Отправляю…';
+      kick(true).then(function(){ setTimeout(function(){ repaintSheet(); var s=state(); say(s.wait.length||s.err.length?'Часть ещё ждёт — повторим сами':'Всё отправлено'); },1500); });
+    };
+    el.querySelectorAll('[data-ob]').forEach(function(x){
+      x.onclick=function(){
+        var k=(x.closest('[data-k]')||{}).getAttribute&&x.closest('[data-k]').getAttribute('data-k')||'', id=k.slice(2), a=x.getAttribute('data-ob');
+        if(k.indexOf('o:')!==0)return;
+        var f=arr(DB.repFailed), hit=f.find(function(y){ return y&&y.op&&y.op.order&&String(y.op.order.id)===id; }); if(!hit)return;
+        DB.repFailed=f.filter(function(y){ return y!==hit; });
+        fresh();
+        if(a==='retry'){ fbQueueOrderSave(hit.op.order); persist(); kick(); say('Отправляем ещё раз'); }
+        else{
+          var q='Отменить неотправленные изменения заказа? Заказ вернётся к тому, что есть на сервере.';
+          if(!confirm(window.TA_LANG?TA_LANG.t(q):q)){ DB.repFailed=f; return; }
+          persist(); try{ fbPullAll().then(function(){ try{ render(); }catch(_){} }).catch(function(){}); }catch(_){}
+        }
+        setTimeout(repaintSheet,300); try{ paintSync(); }catch(_){}
+      };
+    });
+  }
+  /* the sync screen (Меню → Связь): the list is one tap away */
+  if(typeof window.vSync==='function'){
+    var baseVSync=window.vSync;
+    window.vSync=function(){
+      var r=baseVSync.apply(this,arguments);
+      try{
+        var host=D.querySelector('#shBody .ta26-sync-metrics'); if(host&&!D.getElementById('ta36SyncRow')){
+          var s=state(), c=s.wait.length+s.err.length, btn=D.createElement('button');
+          btn.type='button'; btn.id='ta36SyncRow'; btn.className='ta36-syncrow'+(c?'':' ok');
+          btn.innerHTML='<span>'+(s.err.length?'Ошибка отправки — что делать':c?'Ждёт отправки':'Всё отправлено')+'</span><b>'+(c||'✓')+'</b>';
+          btn.onclick=openOutbox; host.parentNode.insertBefore(btn,host.nextSibling);
+        }
+      }catch(_){}
+      return r;
+    };
+    try{ vSync=window.vSync; }catch(_){}
+  }
+
+  /* ------------------------------------------------------------ 5. the order card: its own state */
+  if(typeof window.orderCard==='function'){
+    var baseCard=window.orderCard;
+    window.orderCard=function(o){
+      var h=baseCard.apply(this,arguments);
+      try{ var st=o&&window.taOutbox.order(o.id); if(st&&st!=='sent'&&typeof h==='string'&&/data-st="(queued|failed)"|Ждёт связи|Не отправлена/.test(h))st='';
+        if(st&&typeof h==='string'){ var at=h.indexOf('</span>',h.indexOf('class="no"')); if(at>0)h=h.slice(0,at+7)+chip(st)+h.slice(at+7); } }catch(_){}
+      return h;
+    };
+    try{ orderCard=window.orderCard; }catch(_){}
+  }
+
+  /* ------------------------------------------------------------ 6. «Показать ещё» by itself at the end of a list */
+  var IO=null;
+  window.taMoreWhenSeen=function(btn){
+    if(!btn||!('IntersectionObserver' in window))return;
+    if(!IO)IO=new IntersectionObserver(function(es){
+      es.forEach(function(e){
+        if(!e.isIntersecting)return; IO.unobserve(e.target);
+        /* only after the person scrolled: a short screen does not load everything at once */
+        if((window.scrollY||D.documentElement.scrollTop||0)>200&&e.target.isConnected&&!e.target.disabled)e.target.click();
+      });
+    },{rootMargin:'0px 0px 400px 0px'});
+    IO.observe(btn);
+  };
+
+  /* ------------------------------------------------------------ 7. pull to refresh on the main screens */
+  var PT=null;
+  function ptrEl(){
+    var p=D.getElementById('ta3413Ptr'); if(p)return p;
+    p=D.createElement('div'); p.id='ta3413Ptr'; p.className='ta36-ptr'; p.setAttribute('aria-hidden','true');
+    p.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4.5V11h-6.5"/></svg>';
+    D.body.appendChild(p); return p;
+  }
+  function canPull(t){
+    if(!me()||!t||!t.closest)return false;
+    var v=D.getElementById('view'); if(!v||!v.contains(t))return false;
+    if(D.getElementById('v20gDrv')||D.getElementById('wms'))return false;
+    if(D.querySelector('#sheet.on')||D.documentElement.classList.contains('ta-sheet-open'))return false;
+    if(t.closest('input,textarea,select,[contenteditable=true],.ref-cats,.chips,.daystrip'))return false;
+    try{ if(VIEW==='cart')return false; }catch(_){}
+    return (window.scrollY||D.documentElement.scrollTop||0)<=0;
+  }
+  D.addEventListener('touchstart',function(e){
+    PT=null;
+    try{ if(e.touches.length!==1||!canPull(e.target))return; PT={y:e.touches[0].clientY,x:e.touches[0].clientX,d:0,on:false}; }catch(_){ PT=null; }
+  },{passive:true});
+  D.addEventListener('touchmove',function(e){
+    var s=PT; if(!s)return;
+    try{
+      var dy=e.touches[0].clientY-s.y, dx=e.touches[0].clientX-s.x;
+      if(!s.on){ if(dy<12||Math.abs(dx)>dy||(window.scrollY||0)>0){ if(dy<0||Math.abs(dx)>dy)PT=null; return; } s.on=true; s.p=ptrEl(); }
+      var d=Math.min(96,dy*.5); s.d=d;
+      s.p.style.opacity=String(Math.min(1,d/40)); s.p.style.translate='0 '+(d-56)+'px';
+      s.p.querySelector('svg').style.rotate=(d*4)+'deg';
+      var go=d>=64; if(go!==!!s.go){ s.go=go; s.p.classList.toggle('go',go); try{ if(go&&navigator.vibrate)navigator.vibrate(10); }catch(_){} }
+    }catch(_){}
+  },{passive:true});
+  D.addEventListener('touchend',function(){
+    var s=PT; PT=null; if(!s||!s.on)return;
+    var p=s.p;
+    function hide(){ p.style.transition='opacity .2s,translate .2s'; p.style.opacity='0'; p.style.translate='0 -56px'; p.classList.remove('go'); setTimeout(function(){ p.style.transition=''; },260); }
+    if(!s.go){ hide(); return; }
+    p.style.translate='0 8px';
+    var svg=p.querySelector('svg'), spin=null;
+    try{ spin=svg.animate([{rotate:'0deg'},{rotate:'360deg'}],{duration:700,iterations:Infinity,easing:'linear'}); }catch(_){}
+    if(!online()){ say('Нет интернета — показаны данные с телефона'); try{ if(spin)spin.cancel(); }catch(_){} hide(); return; }
+    var done=false, end=function(ok){ if(done)return; done=true; try{ if(spin)spin.cancel(); }catch(_){} hide(); if(ok!==false){ try{ render(); }catch(_){} } };
+    setTimeout(function(){ end(false); say('Сервер отвечает медленно — обновим сами'); },12000);
+    Promise.resolve().then(function(){ return syncNow(false); }).then(function(ok){ if(!done){ end(ok); say(ok===false?'Не удалось обновить — повторим сами':'Обновлено'); } },function(){ if(!done){ end(false); say('Не удалось обновить — повторим сами'); } });
+  },{passive:true});
+
+  setTimeout(paint,1500);
 })();
 </script>
 </body>

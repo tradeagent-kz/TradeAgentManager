@@ -18,28 +18,33 @@
   var HOLE = /\{(\d)\}/g;
   var cache = new Map();
   var orig = new WeakMap();      // text node / element → {v: русский, k: казахский} (or per attribute)
-  var templates = [];
-  Object.keys(DICT).forEach(function (ru) {
-    if (ru.indexOf('{0}') < 0) return;
-    var parts = ru.split(/\{\d\}/);
-    var lit = parts.join('');
-    if (lit.trim().length < 4) return;
-    // К-1 (пятая проверка), as KkDictionary.cs: the fixed pieces around the values, matched without a regular expression — a
-    // pattern with several «(.+?)» backtracked over a long glued text for seconds; match() gives the same values
-    templates.push({ pieces: parts.slice(), kk: DICT[ru], anchor: parts.sort(function (a, b) { return b.length - a.length; })[0], len: lit.length });
-  });
-  templates.sort(function (a, b) { return b.len - a.len; });
-  // a template can only fit a text that starts with its first fixed piece and ends with its last one: the templates are kept by the
-  // first two letters of the start (or else the last two of the end); a text tries only its own groups and the open ones, in the
-  // same order as the whole list (the first that fits wins, as before)
-  var byEdge = {}, open = [];
-  templates.forEach(function (tp, i) {
-    var head = tp.pieces[0], tail = tp.pieces[tp.pieces.length - 1];
-    tp.at = i;
-    if (head.length >= 2) (byEdge['^' + head.slice(0, 2)] = byEdge['^' + head.slice(0, 2)] || []).push(tp);
-    else if (tail.length >= 2) (byEdge['$' + tail.slice(-2)] = byEdge['$' + tail.slice(-2)] || []).push(tp);
-    else open.push(tp);
-  });
+  var templates = [], byEdge = {}, open = [];
+  // 36.0: the dictionary (1.5 MB) is loaded by a phone in Kazakh only (index.html); a phone in Russian loads it when Kazakh is
+  // switched on (load() below) — the templates are made from whatever dictionary is there at that moment
+  function index() {
+    templates = []; byEdge = {}; open = [];
+    Object.keys(DICT).forEach(function (ru) {
+      if (ru.indexOf('{0}') < 0) return;
+      var parts = ru.split(/\{\d\}/);
+      var lit = parts.join('');
+      if (lit.trim().length < 4) return;
+      // К-1 (пятая проверка), as KkDictionary.cs: the fixed pieces around the values, matched without a regular expression — a
+      // pattern with several «(.+?)» backtracked over a long glued text for seconds; match() gives the same values
+      templates.push({ pieces: parts.slice(), kk: DICT[ru], anchor: parts.sort(function (a, b) { return b.length - a.length; })[0], len: lit.length });
+    });
+    templates.sort(function (a, b) { return b.len - a.len; });
+    // a template can only fit a text that starts with its first fixed piece and ends with its last one: the templates are kept by the
+    // first two letters of the start (or else the last two of the end); a text tries only its own groups and the open ones, in the
+    // same order as the whole list (the first that fits wins, as before)
+    templates.forEach(function (tp, i) {
+      var head = tp.pieces[0], tail = tp.pieces[tp.pieces.length - 1];
+      tp.at = i;
+      if (head.length >= 2) (byEdge['^' + head.slice(0, 2)] = byEdge['^' + head.slice(0, 2)] || []).push(tp);
+      else if (tail.length >= 2) (byEdge['$' + tail.slice(-2)] = byEdge['$' + tail.slice(-2)] || []).push(tp);
+      else open.push(tp);
+    });
+  }
+  index();
   function candidates(t) {
     var lists = [byEdge['^' + t.slice(0, 2)], byEdge['$' + t.slice(-2)], open].filter(Boolean), out = [], pos = [0, 0, 0], best, k, tp;
     for (;;) {
@@ -198,8 +203,18 @@
       var s = SUF[i];
       if (t.length > s.length && t.slice(-s.length) === s && (r = compute(t.slice(0, -s.length), d + 1))) return r + s;
     }
-    return d <= 1 ? fromTemplate(t, d) : null;
+    if (d <= 1 && (r = fromTemplate(t, d))) return r;
+    // 36.0: words with a count or an amount at the end («Должны · 2», «Кредитный лимит 100 000 ₸», «Отправка 3»): the words through
+    // the dictionary, the number as it is (before: the whole line stayed Russian on a Kazakh phone)
+    var nt = NUM_TAIL.exec(t);
+    if (nt && (r = compute(nt[1], d + 1))) return r + nt[2];
+    // and a count or an amount in front («2 клиента», «7 требует внимания», «2 800 ₸ долг»): Kazakh keeps the order «2 клиент»
+    nt = NUM_HEAD.exec(t);
+    if (nt && (r = compute(nt[2], d + 1))) return nt[1] + r;
+    return null;
   }
+  var NUM_HEAD = /^([−-]?\d[\d\s.,]*(?:\s*[₸%])?\s+)([А-Яа-яЁё].*)$/;
+  var NUM_TAIL = /^(.*?[А-Яа-яЁё][^\d]*?)(\s*(?:·\s*)?[−-]?\d[\d\s.,]*(?:\s*[₸%])?)$/;
 
   // 247: a line glued from parts with « · » (a whole text, a sentence, a template value): when it has no translation, each part on
   // its own, after every other way failed (as on the computer). 251: also « — », « → » and «, » (not inside brackets or quotes);
@@ -406,7 +421,29 @@
     switchTimer = setTimeout(function () { attachSwitches(); setTimeout(attachSwitches, 350); }, 60);
   }
 
+  // the dictionary of a phone that started in Russian: the same file, loaded once, then the screen is translated
+  var loading = null;
+  function load() {
+    if (window.TA_KK_DICT) return Promise.resolve(true);
+    if (loading) return loading;
+    loading = new Promise(function (ok) {
+      var sc = document.createElement('script');
+      sc.src = './i18n-kk-dict.js?v=' + ((document.querySelector('meta[name="app-version"]') || {}).content || '1');
+      sc.onload = function () { ok(true); };
+      sc.onerror = function () { loading = null; ok(false); };
+      document.head.appendChild(sc);
+    });
+    return loading;
+  }
   function setLang(v) {
+    if (v === 'kk' && !window.TA_KK_DICT) {
+      load().then(function (got) {
+        if (!got) { try { if (typeof toast === 'function') toast('Нет интернета — казахский язык включится, когда появится связь'); } catch (_) {} return; }
+        DICT = window.TA_KK_DICT || {}; cache.clear(); index(); setLang('kk');
+      });
+      return;
+    }
+    if (window.TA_KK_DICT && DICT !== window.TA_KK_DICT) { DICT = window.TA_KK_DICT; cache.clear(); index(); }
     lang = v === 'kk' ? 'kk' : 'ru';
     try { localStorage.setItem(KEY, lang); } catch (_) {}
     document.documentElement.lang = lang === 'kk' ? 'kk' : 'ru';
