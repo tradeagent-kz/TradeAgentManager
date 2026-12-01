@@ -529,6 +529,17 @@
   // layer below shows its own window over the page, sends the code (auth/second-step) and keeps «Этот телефон мой» (the trust key:
   // the next sign-ins of this phone are not asked for 30 days). The page itself (index.html) does not change.
   function trustKey(login) { return 'ta.mgr.trust.' + server() + '.' + String(login || '').toLowerCase(); }
+  // 280: the own key of THIS phone (made once, kept on the phone): the administrator's «Разрешить» for the authenticator is for this
+  // phone only, another phone with the same login code asks its own permission
+  function phoneKey() {
+    var k = 'ta.mgr.phone.' + server(), v = lsGet(k);
+    if (v && v.length >= 32) return v;
+    var b = new Uint8Array(32);
+    try { (window.crypto || window.msCrypto).getRandomValues(b); } catch (_) { return null; }
+    v = ''; for (var i = 0; i < b.length; i++) v += ('0' + b[i].toString(16)).slice(-2);
+    lsSet(k, v);
+    return lsGet(k) === v ? v : null;
+  }
   function el(tag, css, text) { var e = document.createElement(tag); if (css) e.style.cssText = css; if (text != null) e.textContent = text; return e; }
   function secondStep(login, challenge) {
     return new Promise(function (resolve, reject) {
@@ -569,7 +580,7 @@
         var digits = String(input.value || '').replace(/\D/g, '');
         if (digits.length !== 6) { msg.textContent = 'Введите 6 цифр.'; return; }
         busy = true; ok.disabled = true; msg.textContent = '';
-        call('auth/second-step', { ticket: ticket, code: digits, trust: !!trust.checked, device: (navigator.userAgent || '').slice(0, 80) }, { session: null })
+        call('auth/second-step', { ticket: ticket, code: digits, trust: !!trust.checked, device: (navigator.userAgent || '').slice(0, 80), phone: phoneKey() }, { session: null })
           .then(function (j) {
             if (j && j.trust) lsSet(trustKey(login), j.trust);
             close(); resolve(j);
@@ -592,6 +603,8 @@
     body.password = code(password);
     var trusted = lsGet(trustKey(login));
     if (trusted) body.trust = trusted;
+    var pk = phoneKey();
+    if (pk) body.phone = pk;
     return call('auth/signin', body, { session: null }).catch(function (e) {
       // 209: a leader / accountant — the second step (once per phone)
       if (e && e.code === 'auth/second-step-required' && e.data && e.data.ticket) {

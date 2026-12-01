@@ -5349,7 +5349,6 @@ function openOrder(id){
         ${d>0?`<button data-a="repeat"><b>Повторить заказ</b><span>В новый черновик</span></button>`:''}
         <button data-a="ret"><b>Оформить возврат</b><span>Товар и сумма</span></button>
         ${editable(o)?`<button data-a="edit"><b>Редактировать</b><span>${isAdmin()?'Без ограничения':'Доступно 24 часа'}</span></button>`:''}
-        ${isAdmin()&&MONEY.debt(o)>0?`<button data-a="writeoff"><b>Списать долг</b><span>${money(MONEY.debt(o))} ${CFG.ВАЛЮТА}</span></button>`:''}
         ${isAdmin()&&o.status==='Списан'?`<button data-a="unwrite"><b>Вернуть в работу</b><span>Из списанных</span></button>`:''}
       </div>
       ${!editable(o)?`<div class="note g">Правка доступна 24 часа после создания. Обратитесь к администратору.</div>`:''}
@@ -19940,7 +19939,7 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
   if(typeof MANAGERS==='undefined'||typeof render!=='function'||typeof isAdmin!=='function')return;
   var VER=(typeof VERSION!=='undefined'&&VERSION)||'35.6.1';
   var KNOWN={admin:1,manager:1,warehouse:1};
-  var ROLE_TEXT={driver:'Водитель',warehouse:'Кладовщик',manager:'Торговый представитель'};
+  var ROLE_TEXT={driver:'Водитель',warehouse:'Кладовщик',manager:'Менеджер по продажам'};
   function wrap(name,make){
     try{ var base=window[name]; if(typeof base!=='function')return; var w=make(base); if(typeof w==='function')window[name]=w; }
     catch(e){ try{console.warn('acc: '+name,e)}catch(_){} }
