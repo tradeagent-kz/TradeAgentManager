@@ -458,6 +458,19 @@
   }
 
   window.TA_LANG = { get: function () { return lang; }, set: setLang, t: function (s) { return lang === 'kk' ? (tr(s) || s) : s; } };
+  // 288 (проверка 02.12, №39): the system windows confirm() / prompt() are not in the page — their text goes through the dictionary here
+  // (the questions «удалить ли заказ или данные» were in Russian with «Қазақша» on)
+  (function () {
+    var c = window.confirm, p = window.prompt;
+    if (typeof c === 'function' && !c.taKk) {
+      window.confirm = function (m) { return c.call(window, window.TA_LANG.t(String(m == null ? '' : m))); };
+      window.confirm.taKk = true;
+    }
+    if (typeof p === 'function' && !p.taKk) {
+      window.prompt = function (m, d) { return p.call(window, window.TA_LANG.t(String(m == null ? '' : m)), d); };
+      window.prompt.taKk = true;
+    }
+  })();
   // checks (tools/i18n/kk_js_check.js): a translation worked out anew (not from the cache) with the same limits, the steps it took,
   // the template matcher
   window.TA_KK_ENGINE = { uncached: function (s) { return !s || !CYR.test(s) ? null : bounded(s); }, lastSteps: function () { return lastSteps; },

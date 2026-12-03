@@ -4222,6 +4222,9 @@ const MANAGERS = [
 /* =====================================================================
    ХРАНИЛИЩЕ
    ===================================================================== */
+/* 288 (проверка 02.12, №35): a queue is cut to its size only among the sent records — the not sent ones always stay */
+window.taKeepUnsent=function(q,max){ var un=q.filter(function(x){ return x&&!x.sent; }), sent=q.filter(function(x){ return x&&x.sent; });
+  return q.filter(function(x){ return x&&(!x.sent||sent.indexOf(x)<Math.max(0,max-un.length)); }); };
 const KEY='agentcrm_v1';   // прежний ключ selcrm_v1 читается при первом запуске
 let DB=null, ME=null, VIEW='price', SEARCH='', CAT=null, PFILTER='', EDIT=null;
 let BOOTSTRAP_CODE='';
@@ -5091,7 +5094,7 @@ async function saveOrderInner(lines,client){
   /* Persist the order BEFORE clearing the draft or waiting on the network. */
   fbQueueOrderSave(saved);
   DB.drafts[ME.id]={items:{},prices:{},bonus:{}}; DB.formDrafts[ME.id]={};
-  (persist.now||persist)();   /* 36.0: written at once — the order is on the phone before anything else happens */
+  const kept=(persist.now||persist)()!==false;   /* 36.0: written at once — the order is on the phone before anything else happens */
   let sent=false;
   /* 34.12.0: without internet Firestore never answers — do not keep the rep on «Сохраняю…»: the order is already on the phone and is sent later */
   try{sent=await Promise.race([flush(),new Promise(r=>setTimeout(()=>r(false),navigator.onLine===false?400:4000))])}catch(e){sent=false;console.error('Firebase order write failed:',e)}
@@ -5099,7 +5102,8 @@ async function saveOrderInner(lines,client){
   /* Open the exact shipment date so a future-dated order cannot look "missing". */
   OF.q='';OF.uid='';OF.status='';OF.preset='date';OF.date=saved.shipDate||today();DDUE='';
   if(sent) toast('Заявка отправлена');
-  else toast('Заявка сохранена на телефоне — уйдёт оператору, когда появится связь');
+  else if(kept) toast('Заявка сохранена на телефоне — уйдёт оператору, когда появится связь');
+  else toast('Память телефона заполнена — заказ не сохранён на телефоне. Не закрывайте приложение и подключитесь к интернету');   /* 288 */
   go('orders');
 }
 
@@ -8515,9 +8519,14 @@ function fbCacheObject(){
    sign-in: status, profile, orders, stock …) copied the whole base twice and wrote it — over a second of a mid phone with 600
    orders. Leaving the app (pagehide / hidden) writes at once; persist.now() — at once, for a place that must not wait. */
 let PERSIST_T=0;
+/* 288 (проверка 02.12, №33): returns whether the data is really written; a full storage first gives up the backup copies (the main copy
+   matters more) and tries again — the order is never reported «сохранена на телефоне» when it is only in memory */
 function persistNow(){
   clearTimeout(PERSIST_T); PERSIST_T=0;
-  try{localStorage.setItem(KEY,JSON.stringify(Object.assign({},DB||{},{photos:{},presence:{},photosAt:Number(DB&&DB.photosAt)||0})))}catch(_){}
+  const body=()=>JSON.stringify(Object.assign({},DB||{},{photos:{},presence:{},photosAt:Number(DB&&DB.photosAt)||0}));
+  try{localStorage.setItem(KEY,body());return true}catch(_){}
+  try{for(let i=NBAK-1;i>=0;i--)localStorage.removeItem(BAK(i));localStorage.setItem(KEY,body());return true}catch(_){}
+  return false;
 }
 persist=function(){ if(!PERSIST_T)PERSIST_T=setTimeout(persistNow,150); };
 persist.now=persistNow;
@@ -15527,6 +15536,11 @@ html.trp-rep #top .who #ta22Bell i[hidden]{display:none!important}
     var d=fbClean(o)||{}; delete d.payments;
     await FBDB.collection('orders').doc(fbSafeId(o.id)).set(d,{merge:true});
   }
+  /* 288 (проверка 02.12, №17): на одном телефоне могут работать несколько представителей — каждый отправляет, видит, повторяет
+     и отменяет только свои неотправленные заказы; чужие ждут входа их хозяина */
+  var FOREIGN_TOLD='';
+  function myRepOp(op){ return !!(op&&op.order&&ME&&String(op.order.uid)===String(ME.id)); }
+  function myRepFailed(){ return (Array.isArray(DB.repFailed)?DB.repFailed:[]).filter(function(x){return myRepOp(x&&x.op)}); }
   function setAside(op,e){
     DB.repFailed=Array.isArray(DB.repFailed)?DB.repFailed:[];
     DB.repFailed=DB.repFailed.filter(function(x){return !(x&&x.op&&x.op.order&&String(x.op.order.id)===String(op.order.id))});
@@ -15536,11 +15550,12 @@ html.trp-rep #top .who #ta22Bell i[hidden]{display:none!important}
     if(!rep())return base.apply(this,arguments);
     if(FLUSHING||!FB_READY||!FBAUTH||!FBAUTH.currentUser||!Array.isArray(DB.queue)||!DB.queue.length)return false;
     FLUSHING=true; try{paintSync()}catch(_){}
-    var batch=DB.queue.slice(0,50), done=new Set(), aside=[];
+    var batch=DB.queue.slice(0,50), done=new Set(), aside=[], foreign=0;
     try{
       for(var i=0;i<batch.length;i++){
         var op=batch[i]; if(!op)continue;
         if(op.type==='order.save'&&op.order&&op.order.id){
+          if(!myRepOp(op)){ foreign++; continue; }   /* чужой заказ уйдёт, когда войдёт его представитель */
           try{ await writeRepOrder(op.order); }
           catch(e){ if(isDenied(e)){ setAside(op,e); aside.push(op); done.add(op.opId); continue; } throw e; }
           try{ await fbPushUsage(op.order.uid); }catch(_){}
@@ -15548,8 +15563,9 @@ html.trp-rep #top .who #ta22Bell i[hidden]{display:none!important}
         }
       }
       if(done.size){ DB.queue=DB.queue.filter(function(op){return !done.has(op.opId)}); DB.sync.err=''; DB.sync.code=''; DB.sync.at=Date.now(); persist(); }
+      if(foreign&&FOREIGN_TOLD!==String(ME&&ME.id)){ FOREIGN_TOLD=String(ME&&ME.id); toast('На телефоне есть неотправленные заказы другого сотрудника ({0}) — они уйдут, когда он войдёт'.replace('{0}',foreign)); }
       if(aside.length){ toast('База не приняла '+aside.length+' '+plural(aside.length,'изменение','изменения','изменений')+' заказов — откройте «Заказы», чтобы повторить'); try{ if(safeToRender())render(); }catch(_){} }
-      if(DB.queue.some(function(op){return op&&op.type==='order.save'&&op.order}))setTimeout(function(){ flush().catch(function(){}); },1200);
+      if(done.size&&DB.queue.some(function(op){return op&&op.type==='order.save'&&myRepOp(op)}))setTimeout(function(){ flush().catch(function(){}); },1200);
       return done.size>aside.length;
     }catch(e){
       batch.forEach(function(op){ if(op&&op.tries!=null)op.tries=Number(op.tries||0)+1; });
@@ -15571,17 +15587,17 @@ html.trp-rep #top .who #ta22Bell i[hidden]{display:none!important}
     return r;
   }; });
   function retryFailed(){
-    var f=Array.isArray(DB.repFailed)?DB.repFailed:[]; DB.repFailed=[];
+    var f=myRepFailed(); DB.repFailed=(Array.isArray(DB.repFailed)?DB.repFailed:[]).filter(function(x){return !myRepOp(x&&x.op)});
     f.forEach(function(x){ if(x&&x.op&&x.op.order)fbQueueOrderSave(x.op.order); });
     persist(); render(); return flush().catch(function(){ return false; });
   }
-  function dropFailed(){ DB.repFailed=[]; persist(); try{ fbPullAll().then(function(){render()}).catch(function(){}); }catch(_){} render(); }
+  function dropFailed(){ DB.repFailed=(Array.isArray(DB.repFailed)?DB.repFailed:[]).filter(function(x){return !myRepOp(x&&x.op)}); persist(); try{ fbPullAll().then(function(){render()}).catch(function(){}); }catch(_){} render(); }
   wrap('vOrders',function(base){ return function(){
     var r=base.apply(this,arguments); if(!rep())return r;
     try{
       var v=document.getElementById('view'); if(!v)return r;
       var old=document.getElementById('trpFailed'); if(old)old.remove();
-      var f=Array.isArray(DB.repFailed)?DB.repFailed:[]; if(!f.length)return r;
+      var f=myRepFailed(); if(!f.length)return r;
       var box=document.createElement('div'); box.id='trpFailed'; box.className='note trp-warn';
       box.innerHTML='<b class="trp-warn-h">Не отправлено в базу: '+f.length+'</b><br>'+f.map(function(x){ var o=x.op.order; return esc(o.no||'заявка')+' · '+esc(o.client||'')+' — '+esc(x.err||''); }).join('<br>')
         +'<div class="btns two" style="margin-top:10px"><button class="btn pri" id="trpFailRetry" type="button">Повторить отправку</button><button class="btn" id="trpFailDrop" type="button">Отменить изменения</button></div>';
@@ -15618,7 +15634,7 @@ html.trp-rep #top .who #ta22Bell i[hidden]{display:none!important}
   /* Sync Center: отложенные изменения заявок видны и здесь */
   wrap('vSync',function(base){ return function(){
     var r=base.apply(this,arguments);
-    try{ var f=Array.isArray(DB.repFailed)?DB.repFailed:[]; if(rep()&&f.length){ var body=document.getElementById('shBody');
+    try{ var f=myRepFailed(); if(rep()&&f.length){ var body=document.getElementById('shBody');
       if(body&&!body.querySelector('#trpSyncFailed')){ var d=document.createElement('div'); d.id='trpSyncFailed'; d.className='note trp-warn'; d.style.marginTop='12px';
         d.innerHTML='<b class="trp-warn-h">Не отправлено в базу: '+f.length+'</b><br>'+f.map(function(x){ return esc((x.op.order.no||'заявка')+' — '+(x.err||'')); }).join('<br>')
           +'<div class="btns" style="margin-top:10px"><button class="btn pri" id="trpSyncRetry" type="button">Повторить отправку</button></div>';
@@ -20549,7 +20565,10 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
     var op=Object.assign({opId:kind.slice(0,2)+'-'+Date.now().toString(36)+'-'+rnd(10),appId:appId(),uid:fbUid(),kind:kind,pend:1,createdAt:Date.now()},fields||{});
     if(onResult)P.watch[op.opId]=onResult;
     var q=queue(); q.push(op);
-    if(!lsSet(qKey(),q)){ q.pop(); op._mem=true; MEMQ.push(op); }
+    if(!lsSet(qKey(),q)){ q.pop(); op._mem=true; MEMQ.push(op);
+      /* 288 (проверка 02.12, №34): it lives only in memory until it leaves — the person is told, «Отправка» shows it */
+      try{ toast('Память телефона заполнена — не закрывайте приложение, пока не появится связь'); }catch(_){} }
+    window.taMemRep=function(){ return MEMQ.slice(); };
     flush();
     return op;
   }
@@ -20566,7 +20585,16 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
           drop(op.opId);
           listen(op.opId);
         }catch(e){
-          if(e&&e.code==='permission-denied'){ drop(op.opId); result(op.opId,{ok:false,msg:'Сервер не принял операцию. Обновите приложение.'}); }
+          if(e&&e.code==='permission-denied'){
+            /* 288 (проверка 02.12, №32): as at the driver — the visit may already be on the server (the answer to an earlier send was
+               lost) and answered; then a resend is refused. The own op is readable: its result is the answer, not «не принял». */
+            var have;
+            try{ var d=await db.collection('repOps').doc(op.opId).get(); have=d&&d.exists?(d.data()||{}):null; }
+            catch(e2){ if(e2&&e2.code==='permission-denied')have=null; else break; }   /* no connection: try again later */
+            drop(op.opId);
+            if(have&&have.uid===body.uid){ if(have.result)result(op.opId,have.result); else listen(op.opId); }
+            else result(op.opId,{ok:false,msg:'Сервер не принял операцию. Обновите приложение.'});
+          }
           else break;   /* no connection: the rest waits */
         }
       }
@@ -20846,13 +20874,23 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
         catch(x){ V.photo=''; note.textContent=String(x&&x.message||'Фото не получилось'); }
       };
       el.querySelector('#v20rVisitSave').onclick=function(){
-        var err=el.querySelector('#v20rVErr');
+        var err=el.querySelector('#v20rVErr'), btn=this;
+        if(V.sent)return;   /* 288: one visit per press — the wait for the place never sends it a second time */
         if(!V.cid){ err.textContent='Выберите клиента.'; return; }
         if(chain()&&!V.photo){ err.textContent='Для сети нужно фото полки.'; return; }
+        /* 288 (проверка 02.12, №38): the place is still being found — wait for it (up to the 15 s of the request), not a visit without
+           a place; a second press sends without the place at once */
+        if(V.geo==='wait'&&!btn.dataset.waited){
+          btn.dataset.waited='1'; var label=btn.textContent; btn.textContent='Определяем место…';
+          var until=Date.now()+16000;
+          (function wait(){ if(V.sent)return; if(V.geo==='wait'&&Date.now()<until)return setTimeout(wait,300); btn.textContent=label; btn.onclick(); })();
+          return;
+        }
         var f={cid:String(V.cid),at:Date.now()};
         if(V.lat!=null&&V.lon!=null){ f.lat=V.lat; f.lon=V.lon; if(V.acc!=null)f.acc=Math.round(V.acc); }
         if(V.photo)f.photo=V.photo;
         var cm=el.querySelector('#v20rVc').value.trim(); if(cm)f.comment=cm.slice(0,500);
+        V.sent=true;
         sendOp('visit',f,function(r){ say(r.msg||(r.ok?'Визит отмечен':'Визит не отмечен')); if(r.ok&&taskId)setAnswer(taskId,{a:'done',at:Date.now()}); refresh(); });
         closeSheet(); say(V.geo==='ok'?'Визит отправлен':'Визит отправлен без места');
       };
@@ -21306,7 +21344,10 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
     var op=Object.assign({opId:'g'+kind.slice(0,2)+'-'+Date.now().toString(36)+'-'+rnd(10),appId:appId(),uid:fbUid(),kind:kind,pend:1,createdAt:Date.now()},fields||{});
     if(onResult)G.watch[op.opId]=onResult;
     var q=queue(); q.push(op);
-    if(!lsSet(qKey(),q)){ q.pop(); op._mem=true; MEMQ.push(op); }
+    if(!lsSet(qKey(),q)){ q.pop(); op._mem=true; MEMQ.push(op);
+      /* 288 (проверка 02.12, №34): it lives only in memory until it leaves — the person is told, «Отправка» shows it */
+      try{ toast('Память телефона заполнена — не закрывайте приложение, пока не появится связь'); }catch(_){} }
+    window.taMemDrv=function(){ return MEMQ.slice(); };
     paintQueue();
     flush();
     return op;
@@ -24882,8 +24923,9 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
         if(x.sent)continue;
         try{ await sendDoc(x); x.sent=true; changed=true; }catch(_){ break; }
       }
-      q=q.filter(function(x){ return x&&Date.now()-n(x.createdAt)<14*864e5; });
-      if(changed)lsSet(qKey(),q.slice(0,20));
+      /* 288 (проверка 02.12, №35): by age and by count only what is sent — an edit not sent yet is never dropped */
+      q=q.filter(function(x){ return x&&(!x.sent||Date.now()-n(x.createdAt)<14*864e5); });
+      if(changed)lsSet(qKey(),taKeepUnsent(q,20));
     }finally{ FLUSHING=false; }
   }
   function openEdit(cid,fill){
@@ -24944,7 +24986,7 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
         var id='ce'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
         var doc={id:id,kind:'client_edit',appId:me(),uid:fbUid(),status:'new',createdAt:Date.now(),cid:String(c.id),client:x};
         var q=queue(); q.unshift(Object.assign({},doc,{sent:false}));
-        if(!lsSet(qKey(),q.slice(0,20))){ var small=Object.assign({},doc,{sent:false,client:Object.assign({},x)}); delete small.client.photo; q[0]=small; lsSet(qKey(),q.slice(0,20)); }
+        if(!lsSet(qKey(),taKeepUnsent(q,20))){ var small=Object.assign({},doc,{sent:false,client:Object.assign({},x)}); delete small.client.photo; q[0]=small; lsSet(qKey(),taKeepUnsent(q,20)); }
         this.disabled=true;
         var ok=false; try{ await sendDoc(doc); ok=true; }catch(_){}
         if(ok){ var q2=queue(); q2.forEach(function(y){ if(y&&y.id===id)y.sent=true; }); lsSet(qKey(),q2); }
@@ -26753,7 +26795,7 @@ html.ta34-wh #app,html.ta34-wh #sheet,html.ta34-wh #toast,html.ta34-wh #docView,
       id='ce'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
       if(photo){ keepPhoto(id,photo); x.phk=id; }
       var doc={id:id,kind:'client_edit',appId:me(),uid:fbUid(),status:'new',createdAt:Date.now(),cid:String(c.id),client:x};
-      var q=lsGet(equeueKey(),[]); if(!Array.isArray(q))q=[]; q.unshift(Object.assign({},doc,{sent:false})); lsSet(equeueKey(),q.slice(0,20));
+      var q=lsGet(equeueKey(),[]); if(!Array.isArray(q))q=[]; q.unshift(Object.assign({},doc,{sent:false})); lsSet(equeueKey(),taKeepUnsent(q,20));
       try{ if(typeof FBDB!=='undefined'&&FBDB&&fbUid()&&navigator.onLine!==false){
         await fbWithTimeout(FBDB.collection('requests').doc(id).set(fbClean(Object.assign({},doc,{uid:fbUid()}))),9000,'База не ответила вовремя'); ok=true; } }catch(_){}
       if(ok){ var q2=lsGet(equeueKey(),[]); (Array.isArray(q2)?q2:[]).forEach(function(y){ if(y&&y.id===id)y.sent=true; }); lsSet(equeueKey(),q2); }
@@ -27742,7 +27784,9 @@ html.ta3413 #v20gDrv .v20g-stop,html.ta3413 #view #cartRows .crow[data-ca]{touch
   function pointAddr(c,pt){ var p=(c&&Array.isArray(c.pts)?c.pts:[]).find(function(x){ return x&&String(x.id)===String(pt); }); return p?String(p.a||''):String(c&&c.address||''); }
   function qKey(){ return 'ta3414.cnt.'+appId(); }
   function queue(){ var q=lsGet(qKey(),[]); return Array.isArray(q)?q:[]; }
-  function saveQ(q){ lsSet(qKey(),q.slice(0,30)); }
+  /* 288 (№35): only the answered ones are trimmed — a recount not sent yet is never dropped */
+  function saveQ(q){ var keep=q.filter(function(x){ return x.st==='queued'||x.st==='sent'; }), done=q.filter(function(x){ return !(x.st==='queued'||x.st==='sent'); });
+    lsSet(qKey(),keep.concat(done.slice(0,Math.max(0,30-keep.length)))); }
   function upd(id,patch){ var q=queue(); q.forEach(function(x){ if(x.id===id)Object.assign(x,patch); }); saveQ(q); }
   var WATCH={}, SENDING={};
   function watch(id){
@@ -27759,7 +27803,14 @@ html.ta3413 #v20gDrv .v20g-stop,html.ta3413 #view #cartRows .crow[data-ca]{touch
     SENDING[item.id]=1;
     return d.collection('retOps').doc(item.id).set(item.op).then(function(){ delete SENDING[item.id]; upd(item.id,{st:'sent',op:null}); watch(item.id); repaint(); return true; })
       .catch(function(e){ delete SENDING[item.id];
-        if(e&&e.code==='permission-denied'){ upd(item.id,{st:'fail',op:null,msg:'База не приняла пересчёт. Администратору: обновить правила Firestore (retOps — пересчёт).'}); repaint(); }
+        if(e&&e.code==='permission-denied'){
+          /* 288 (проверка 02.12, №32): the first send reached the server and its answer was lost — the own op is readable: its result */
+          return d.collection('retOps').doc(item.id).get().then(function(x){
+            var v=x&&x.exists&&(x.data()||{});
+            if(v&&v.uid===uid){ upd(item.id,{st:'sent',op:null}); watch(item.id); repaint(); return true; }
+            upd(item.id,{st:'fail',op:null,msg:'Сервер не принял пересчёт. Обновите приложение.'}); repaint(); return false;
+          }).catch(function(){ return false; });
+        }
         return false; });
   }
   var FLUSHING=false;
@@ -29675,6 +29726,7 @@ html.ta3413 .ta253-status[data-k="err"] i,html.ta3413 .ta253-status[data-k="wait
       });
       arr(DB&&DB.repFailed).forEach(function(x){
         var o=x&&x.op&&x.op.order; if(!o)return;
+        if(!isAdmin()&&String(o.uid||'')!==id)return;   /* 288: чужие отклонённые заказы — не мои, их не удалить */
         out.push({k:'o:'+o.id,oid:o.id,kind:'order',t:'Заказ '+(o.no||''),s:[o.client,o.total!=null?sum(o.total):''].filter(Boolean).join(' · '),st:'err',at:n(x.at),
           why:plain(x.err),fix:FIX_ORDER,acts:['retry','drop']});
       });
@@ -29693,12 +29745,12 @@ html.ta3413 .ta253-status[data-k="err"] i,html.ta3413 .ta253-status[data-k="wait
       out.push({k:'e:'+x.id,kind:'edit',t:'Изменение карточки клиента',s:(x.client&&x.client.name)||clientName(x.cid),st:x.sent?'sent':'wait',at:n(x.createdAt),sentAt:n(x.createdAt)});
     });
     /* visits, tasks, messages of the rep */
-    arr(lsGet('ta.v20r.q.'+id,[])).forEach(function(op){
+    arr(lsGet('ta.v20r.q.'+id,[]).concat(typeof window.taMemRep==='function'?window.taMemRep():[])).forEach(function(op){   /* 288: also in memory */
       if(!op||!op.opId||op.kind==='device')return;
       out.push({k:'p:'+op.opId,kind:op.kind,t:KIND[op.kind]||'Операция',s:clientName(op.cid)||'',st:'wait',at:n(op.createdAt)});
     });
     /* the driver's route: delivery, payment, refusal, cash */
-    arr(lsGet('ta.v20g.q.'+id,[])).forEach(function(op){
+    arr(lsGet('ta.v20g.q.'+id,[]).concat(typeof window.taMemDrv==='function'?window.taMemDrv():[])).forEach(function(op){   /* 288: also in memory */
       if(!op||!op.opId)return;
       if(op.kind==='point'&&op.reason==='live')return;
       var s=op.stop?stopName(op.stop):clientName(op.cid);
@@ -29898,7 +29950,7 @@ html.ta3413 .ta253-status[data-k="err"] i,html.ta3413 .ta253-status[data-k="wait
       x.onclick=function(){
         var k=(x.closest('[data-k]')||{}).getAttribute&&x.closest('[data-k]').getAttribute('data-k')||'', id=k.slice(2), a=x.getAttribute('data-ob');
         if(k.indexOf('o:')!==0)return;
-        var f=arr(DB.repFailed), hit=f.find(function(y){ return y&&y.op&&y.op.order&&String(y.op.order.id)===id; }); if(!hit)return;
+        var f=arr(DB.repFailed), hit=f.find(function(y){ return y&&y.op&&y.op.order&&String(y.op.order.id)===id&&(isAdmin()||String(y.op.order.uid||'')===app()); }); if(!hit)return;
         DB.repFailed=f.filter(function(y){ return y!==hit; });
         fresh();
         if(a==='retry'){ fbQueueOrderSave(hit.op.order); persist(); kick(); say('Отправляем ещё раз'); }
