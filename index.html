@@ -8251,6 +8251,9 @@ function fbWatchStart(){
 }
 function fbWithTimeout(p,ms,msg){return Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error(msg||'Тайм-аут соединения')),ms))])}
 function fbClean(x){return JSON.parse(JSON.stringify(x??null));}
+/* F-1204: сервер ищет новое по updatedAt за последние 2 часа — заказ, пролежавший без связи, уходит с временем отправки.
+   Часы телефона могут отставать: сервер при записи заказа сам ставит своё время (srvAt) и ищет ещё и по нему. */
+function fbSendStamp(d){if(d&&typeof d==='object'){d.updatedAt=Math.max(Number(d.updatedAt)||0,Date.now());delete d.srvAt;}return d;}
 function fbSafeId(x){return String(x||'item').replace(/[^a-zA-Z0-9_.-]/g,'_').slice(0,180);}
 function fbSig(x){try{return JSON.stringify(x)}catch(_){return String(Date.now())}}
 function fbSetStatus(ok,msg){
@@ -8443,8 +8446,20 @@ function fbOrdersQuery(){return isAdmin()?FBDB.collection('orders'):FBDB.collect
 function fbPendingOrderOps(){
   return (Array.isArray(DB.queue)?DB.queue:[]).filter(op=>op&&op.type==='order.save'&&op.order&&op.order.id);
 }
+/* F-1203: заказ несёт номер клиента из программы (cid) — переименование клиента в программе не создаёт двойника.
+   shortcut: два клиента с одним названием в пакете — cid не ставится, сервер ищет по названию и телефону, как раньше. */
+function fbOrderCid(order){
+  try{
+    const r=DB&&DB.td&&DB.td.rep; if(!r||!ME||String(r.appId)!==String(ME.id)||!Array.isArray(r.clients))return;
+    const k=norm(String(order.client||'').trim()); if(!k)return;
+    const hit=r.clients.filter(c=>c&&c.id&&norm(String(c.name||'').trim())===k);
+    if(hit.length===1){order.cid=String(hit[0].id);order.cidName=order.client;}
+    else if(order.cid&&order.cidName!==order.client){delete order.cid;delete order.cidName;}
+  }catch(_){}
+}
 function fbQueueOrderSave(order){
   if(!order||!order.id)return null;
+  fbOrderCid(order);
   DB.queue=Array.isArray(DB.queue)?DB.queue:[];
   const id=String(order.id), now=Date.now();
   let op=DB.queue.find(x=>x&&x.type==='order.save'&&x.order&&String(x.order.id)===id);
@@ -8652,9 +8667,10 @@ flush=async function(){
     for(const op of batch){
       if(!op)continue;
       if(op.type==='order.save'&&op.order&&op.order.id){
-        await FBDB.collection('orders').doc(fbSafeId(op.order.id)).set(fbClean(op.order));
-        await fbPushUsage(op.order.uid);
-        done.add(op.opId);
+        const sent=op.order;   /* F-1202: заказ поправили или отменили, пока шла отправка — запись остаётся, уйдёт новая версия */
+        await FBDB.collection('orders').doc(fbSafeId(sent.id)).set(fbSendStamp(fbClean(sent)));
+        await fbPushUsage(sent.uid);
+        if(op.order===sent)done.add(op.opId);
       }else if(op.type==='order.delete'&&isAdmin()){
         await FBDB.collection('orders').doc(fbSafeId(op.id)).delete().catch(()=>{});done.add(op.opId);
       }
@@ -15013,7 +15029,7 @@ html.trp-rep #top .who #ta22Bell i[hidden]{display:none!important}
       if(!t&&born&&(Date.now()-born)>120*864e5)return {st:'cancelled',why:o.cancelReason||'',td:false};
       return {st:'cancelSent',why:o.cancelReason||'',at:t?t.at||'':'',td:!!t};
     }
-    if(t)return {st:st,why:t.why||'',debt:t.debt,paid:!!t.paid,no:t.no||'',at:t.at||'',td:true};
+    if(t)return {st:st,why:t.why||'',debt:t.debt,paid:!!t.paid,no:t.no||'',at:t.at||'',td:true,err:!!t.err};   /* F-1205: err — программа не смогла загрузить */
     return {st:queued(o)?'queued':'sent',td:false};
   }
   function effCancelled(o){ var s=effState(o).st; return s==='cancelled'||s==='cancelSent'; }
@@ -15032,7 +15048,8 @@ html.trp-rep #top .who #ta22Bell i[hidden]{display:none!important}
       case 'cancelled': return {t:'Отменён',c:'t-red',k:-1,st:'cancelled'};
       case 'cancelSent': return {t:'Отмена отправлена оператору',c:'t-warn',k:-1,st:'cancelSent'};
       case 'failed': return {t:'Не отправлена',c:'t-warn',k:-1,st:'failed'};   /* 36.0: orange — «внимание» (red is for overdue only) */
-      default: return {t:'Ждёт',c:'t-warn',k:1,st:'new'};
+      default: if(e.err)return {t:'Не принята',c:'t-warn',k:-1,st:'new'};   /* F-1205: причина — в строке под заказом */
+        return {t:'Ждёт',c:'t-warn',k:1,st:'new'};
     }
   }
   function pathHtml(ch){
@@ -15533,7 +15550,8 @@ html.trp-rep #top .who #ta22Bell i[hidden]{display:none!important}
      --------------------------------------------------------------- */
   function isDenied(e){ return !!e&&(e.code==='permission-denied'||/permission|insufficient/i.test(String(e.message||e))); }
   async function writeRepOrder(o){
-    var d=fbClean(o)||{}; delete d.payments;
+    var d=fbSendStamp(fbClean(o)||{}); delete d.payments;
+    d.cid=d.cid||''; delete d.cidName;   /* F-1203: пустой cid стирает прежний (клиента в заказе сменили) */
     await FBDB.collection('orders').doc(fbSafeId(o.id)).set(d,{merge:true});
   }
   /* 288 (проверка 02.12, №17): на одном телефоне могут работать несколько представителей — каждый отправляет, видит, повторяет
@@ -15550,22 +15568,23 @@ html.trp-rep #top .who #ta22Bell i[hidden]{display:none!important}
     if(!rep())return base.apply(this,arguments);
     if(FLUSHING||!FB_READY||!FBAUTH||!FBAUTH.currentUser||!Array.isArray(DB.queue)||!DB.queue.length)return false;
     FLUSHING=true; try{paintSync()}catch(_){}
-    var batch=DB.queue.slice(0,50), done=new Set(), aside=[], foreign=0;
+    var batch=DB.queue.slice(0,50), done=new Set(), aside=[], foreign=0, again=false;
     try{
       for(var i=0;i<batch.length;i++){
         var op=batch[i]; if(!op)continue;
         if(op.type==='order.save'&&op.order&&op.order.id){
           if(!myRepOp(op)){ foreign++; continue; }   /* чужой заказ уйдёт, когда войдёт его представитель */
-          try{ await writeRepOrder(op.order); }
+          var sent=op.order;   /* F-1202: заказ поправили или отменили, пока шла отправка — запись остаётся, уйдёт новая версия */
+          try{ await writeRepOrder(sent); }
           catch(e){ if(isDenied(e)){ setAside(op,e); aside.push(op); done.add(op.opId); continue; } throw e; }
-          try{ await fbPushUsage(op.order.uid); }catch(_){}
-          done.add(op.opId);
+          try{ await fbPushUsage(sent.uid); }catch(_){}
+          if(op.order===sent)done.add(op.opId); else again=true;
         }
       }
       if(done.size){ DB.queue=DB.queue.filter(function(op){return !done.has(op.opId)}); DB.sync.err=''; DB.sync.code=''; DB.sync.at=Date.now(); persist(); }
       if(foreign&&FOREIGN_TOLD!==String(ME&&ME.id)){ FOREIGN_TOLD=String(ME&&ME.id); toast('На телефоне есть неотправленные заказы другого сотрудника ({0}) — они уйдут, когда он войдёт'.replace('{0}',foreign)); }
       if(aside.length){ toast('База не приняла '+aside.length+' '+plural(aside.length,'изменение','изменения','изменений')+' заказов — откройте «Заказы», чтобы повторить'); try{ if(safeToRender())render(); }catch(_){} }
-      if(done.size&&DB.queue.some(function(op){return op&&op.type==='order.save'&&myRepOp(op)}))setTimeout(function(){ flush().catch(function(){}); },1200);
+      if((done.size||again)&&DB.queue.some(function(op){return op&&op.type==='order.save'&&myRepOp(op)}))setTimeout(function(){ flush().catch(function(){}); },1200);
       return done.size>aside.length;
     }catch(e){
       batch.forEach(function(op){ if(op&&op.tries!=null)op.tries=Number(op.tries||0)+1; });
@@ -29357,7 +29376,8 @@ html:not(.rail-collapsed) #tabs .railbrand22{grid-template-columns:1fr!important
   ];
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function isRep() {
-    try { return !!(window.taRepPolicy && window.taRepPolicy.isRep && window.taRepPolicy.isRep()); } catch (_) { return false; }
+    // 06.12: the driver has his own «Как работать» (layer 10) — the rep's sheet covered his route on the first start
+    try { return !!(window.taRepPolicy && window.taRepPolicy.isRep && window.taRepPolicy.isRep()) && String((ME && ME.role) || 'manager').toLowerCase() !== 'driver'; } catch (_) { return false; }
   }
   function show() {
     var o = D.getElementById('ta355Help'); if (o) o.remove();
@@ -29369,7 +29389,8 @@ html:not(.rail-collapsed) #tabs .railbrand22{grid-template-columns:1fr!important
     D.body.appendChild(o);
   }
   function once() {
-    if (!isRep()) return;
+    // 06.12: never over an open window — it popped up over the «Новый клиент» form in the middle of work
+    if (!isRep() || D.documentElement.classList.contains('ta-sheet-open') || D.querySelector('[role="dialog"]')) return;
     var seen = false;
     try { seen = localStorage.getItem(KEY) === '1'; } catch (_) {}
     if (seen) return;
@@ -29846,6 +29867,20 @@ html.ta3413 .ta253-status[data-k="err"] i,html.ta3413 .ta253-status[data-k="wait
     KICKING=Date.now(); fresh();
     return p.then(function(r){ fresh(); setTimeout(function(){ fresh(); paint(); },600); setTimeout(function(){ fresh(); paint(); },2500); return r; });
   }
+  /* F-1207: «Выйти» с неотправленным — сначала попытка отправить, потом вопрос. Только по нажатию человека:
+     выход из-за отключённого входа или смены роли идёт без вопроса (неотправленное ждёт следующего входа). */
+  try{
+    var outBase=window.doLogout;
+    if(typeof outBase==='function')window.doLogout=async function(ev){
+      var self=this, args=arguments, left=function(){ try{ fresh(); var s=state(); return s.wait.length+s.err.length; }catch(_){ return 0; } };
+      if(ev&&typeof ev==='object'&&'type' in ev&&left()>0){
+        try{ await Promise.race([kick(),new Promise(function(r){ setTimeout(r,4000); })]); }catch(_){}
+        var k=left();
+        if(k>0&&!confirm('Не отправлено: {0}. Это останется на телефоне и уйдёт, когда вы войдёте снова и будет связь. Выйти?'.replace('{0}',k)))return;
+      }
+      return outBase.apply(self,args);
+    };
+  }catch(_){}
   window.addEventListener('online',function(){ setTimeout(function(){ kick(); },400); });
   D.addEventListener('visibilitychange',function(){ if(!D.hidden&&online())setTimeout(function(){ kick(); },300); });
   setInterval(function(){
