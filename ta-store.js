@@ -40,6 +40,79 @@
   function server() { return cleanServer(lsGet('ta.server')) || DEFAULT_SERVER; }
   function api(p) { return server() + '/api/mgr/v1/' + p; }
 
+  // ------------------------------------------------------------------ F-1406: the session is bound to this phone
+  // The phone keeps a key that cannot be taken out of it (WebCrypto, not extractable; kept in IndexedDB) and signs every request to
+  // the server «time \n path». The server binds the session to the public key at sign-in, so a session copied from the phone does
+  // nothing without the key. A phone without WebCrypto / IndexedDB works as before (a session not bound).
+  var devKeyPromise = null;
+  function b64u(bytes) {
+    var s = ''; bytes = new Uint8Array(bytes);
+    for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function devKey() {
+    if (devKeyPromise) return devKeyPromise;
+    devKeyPromise = new Promise(function (resolve) {
+      try {
+        if (!(window.crypto && window.crypto.subtle && window.indexedDB && window.TextEncoder)) { resolve(null); return; }
+        var open = indexedDB.open('ta-device', 1);
+        open.onupgradeneeded = function () { open.result.createObjectStore('k'); };
+        open.onerror = function () { resolve(null); };
+        open.onsuccess = function () {
+          var db = open.result;
+          var get = db.transaction('k', 'readonly').objectStore('k').get('main');
+          get.onerror = function () { resolve(null); };
+          get.onsuccess = function () {
+            if (get.result && get.result.priv && get.result.pub) { resolve(get.result); return; }
+            crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']).then(function (pair) {
+              return crypto.subtle.exportKey('raw', pair.publicKey).then(function (raw) {
+                var rec = { priv: pair.privateKey, pub: b64u(raw) };
+                var put = db.transaction('k', 'readwrite').objectStore('k').put(rec, 'main');
+                put.onsuccess = function () { resolve(rec); };
+                put.onerror = function () { resolve(null); };
+              });
+            }).catch(function () { resolve(null); });
+          };
+        };
+      } catch (_) { resolve(null); }
+    });
+    return devKeyPromise;
+  }
+  // every request of the phone to the server with the session carries the proof (the one place: all the screens use fetch)
+  (function () {
+    if (typeof window.fetch !== 'function' || window.fetch.__taProof) return;
+    var raw = window.fetch.bind(window);
+    function headerOf(h, name) {
+      if (!h) return null;
+      if (typeof h.get === 'function') return h.get(name);
+      return h[name] || h[name.toLowerCase()] || null;
+    }
+    function copyHeaders(h) {
+      var o = {};
+      if (!h) return o;
+      if (typeof h.forEach === 'function' && typeof h.get === 'function') { h.forEach(function (v, k) { o[k] = v; }); return o; }
+      Object.keys(h).forEach(function (k) { o[k] = h[k]; });
+      return o;
+    }
+    var proofed = function (input, init) {
+      try {
+        var url = typeof input === 'string' ? input : (input && input.url) || '';
+        if (url.indexOf('/api/mgr/v1/') < 0 || !headerOf(init && init.headers, 'X-TA-Session')) return raw(input, init);
+        return devKey().then(function (k) {
+          if (!k) return raw(input, init);
+          var ts = String(Math.floor(Date.now() / 1000)), path = new URL(url, window.location.href).pathname;
+          return crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, k.priv, new TextEncoder().encode(ts + '\n' + path)).then(function (sig) {
+            var h = copyHeaders(init.headers);
+            h['X-TA-Key'] = k.pub; h['X-TA-Proof'] = ts + '.' + b64u(sig);
+            return raw(input, Object.assign({}, init, { headers: h }));
+          });
+        }).catch(function () { return raw(input, init); });
+      } catch (_) { return raw(input, init); }
+    };
+    proofed.__taProof = true;
+    window.fetch = proofed;
+  })();
+
   // ------------------------------------------------------------------ errors (Firebase-like: .code, .message)
   function fail(code, message) { var e = new Error(message || code); e.code = code; e.name = 'FirebaseError'; return e; }
 
@@ -51,8 +124,13 @@
 
   function call(path, body, opts) {
     opts = opts || {};
+    // F-1406: the sign-in, the second step and the renewal tell the server the key of this phone: the new session is bound to it
+    if (!opts.dk && /^auth\/(signin|second-step|refresh)$/.test(path)) {
+      return devKey().then(function (k) { return call(path, body, Object.assign({}, opts, { dk: 1, key: k && k.pub })); });
+    }
     if (!server()) return Promise.reject(fail('unavailable', 'Укажите сервер компании: кнопка «Сервер компании» на экране входа.'));
     var headers = { 'Content-Type': 'application/json' };
+    if (opts.key) headers['X-TA-Key'] = opts.key;
     var t = opts.session === null ? null : token();
     if (t) headers['X-TA-Session'] = t;
     var ctl = typeof AbortController === 'function' ? new AbortController() : null;
